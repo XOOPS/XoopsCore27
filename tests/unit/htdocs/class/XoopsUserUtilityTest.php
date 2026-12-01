@@ -70,6 +70,13 @@ class XoopsUserUtilityTest extends TestCase
     protected function tearDown(): void
     {
         $_SERVER = $this->originalServer;
+        if ('' !== $this->keyDir && is_dir($this->keyDir)) {
+            foreach (glob($this->keyDir . '/*') ?: [] as $path) {
+                is_dir($path) ? rmdir($path) : unlink($path);
+            }
+            rmdir($this->keyDir);
+        }
+        $this->keyDir = '';
     }
 
     // ---------------------------------------------------------------
@@ -575,22 +582,424 @@ class XoopsUserUtilityTest extends TestCase
         return new \Xmf\Key\Basic($storage, 'rememberme');
     }
 
+    /** A SHA-512 hex digest, the form XMF writes. */
+    private const STORED_KEY = 'b7e2c1d9a4f06e3b8d5a2c9f1e4b7d0a3c6f9e2b5d8a1c4f7e0b3d6a9c2f5e8b1d4a7c0f3e6b9d2a5c8f1e4b7d0a3c6f9e2b5d8a1c4f7e0b3d6a9c2f5e8b1d4a';
+
     public function testRememberKeySnapshotsTheSigningBytesOfTheStoredKey(): void
     {
-        $snapshot = \XoopsUserUtility::rememberKey(self::storedKey('stored-signing-bytes'));
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey(self::storedKey(self::STORED_KEY)));
 
         $this->assertInstanceOf(\Xmf\Key\KeyAbstract::class, $snapshot);
-        $this->assertSame('stored-signing-bytes', $snapshot->getSigning());
+        $this->assertSame(self::STORED_KEY, $snapshot->getSigning());
+        $this->assertSame([], $warnings);
     }
 
     public function testRememberKeySnapshotIsNotAffectedByALaterChangeOfTheStoredKey(): void
     {
-        $source   = self::storedKey('first');
+        $source   = self::storedKey(self::STORED_KEY);
         $snapshot = \XoopsUserUtility::rememberKey($source);
         $source->kill();
         $source->create(); // storage now holds different random bytes
 
-        $this->assertSame('first', $snapshot->getSigning());
+        $this->assertSame(self::STORED_KEY, $snapshot->getSigning());
+    }
+
+    public function testRememberKeyAcceptsSixtyFourOrMoreLowercaseHexCharacters(): void
+    {
+        foreach ([substr(self::STORED_KEY, 0, 64), self::STORED_KEY] as $bytes) {
+            [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey(self::storedKey($bytes)));
+
+            $this->assertSame($bytes, $snapshot?->getSigning());
+            $this->assertSame([], $warnings);
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function damagedKeyBytes(): array
+    {
+        return [
+            'zero-byte key file (include returns 1)' => ['1'],
+            'cut short'                              => [substr(self::STORED_KEY, 0, 63)],
+            'upper case'                             => [strtoupper(self::STORED_KEY)],
+            'not hex'                                => [str_repeat('k', 128)],
+            'trailing line feed'                     => [self::STORED_KEY . "\n"],
+        ];
+    }
+
+    /**
+     * No valid token can have been signed with a damaged key, and a zero-byte
+     * file reads as the predictable key "1": it is replaced once, with a notice.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('damagedKeyBytes')]
+    public function testRememberKeyReplacesADamagedKeyOnceAndSaysSo(string $bytes): void
+    {
+        $stored = self::storedKey($bytes);
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey($stored));
+
+        $this->assertInstanceOf(\Xmf\Key\KeyAbstract::class, $snapshot);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64,}$/D', $snapshot->getSigning());
+        $this->assertSame($stored->getSigning(), $snapshot->getSigning(), 'the replacement is stored, not only returned');
+        $this->assertCount(1, $warnings);
+        $this->assertSame(E_USER_NOTICE, $warnings[0][0]);
+        $this->assertStringContainsString('has been replaced', $warnings[0][1]);
+    }
+
+    public function testRememberKeyIsNullWhenADamagedKeyCannotBeReplaced(): void
+    {
+        $storage = new class extends \Xmf\Key\ArrayStorage {
+            public bool $writable = true;
+
+            public function save($name, $data)
+            {
+                return $this->writable && parent::save($name, $data);
+            }
+
+            public function delete($name)
+            {
+                return $this->writable && parent::delete($name);
+            }
+        };
+        $storage->save('rememberme', '1');
+        $storage->writable = false;
+
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey(new \Xmf\Key\Basic($storage, 'rememberme')));
+
+        $this->assertNull($snapshot);
+        $this->assertCount(1, $warnings);
+        $this->assertSame(E_USER_WARNING, $warnings[0][0]);
+        $this->assertStringContainsString('could not be replaced', $warnings[0][1]);
+    }
+
+    // rememberKeyStorage(): the real key file, read by include.
+
+    private string $keyDir = '';
+
+    private function keyFileStorage(): \Xmf\Key\FileStorage
+    {
+        $this->keyDir = sys_get_temp_dir() . '/xoops-remember-' . bin2hex(random_bytes(6));
+        mkdir($this->keyDir);
+
+        return \XoopsUserUtility::rememberKeyStorage($this->keyDir, 'unit');
+    }
+
+    private function keyFile(): string
+    {
+        return $this->keyDir . '/unit-key-rememberme.php';
+    }
+
+    public function testRememberKeyStorageReadsTheKeyFileXmfWrites(): void
+    {
+        $stored = new \Xmf\Key\Basic($this->keyFileStorage(), 'rememberme');
+        $this->assertTrue($stored->create());
+
+        $snapshot = \XoopsUserUtility::rememberKey($stored);
+
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64,}$/D', $snapshot?->getSigning() ?? '');
+        $this->assertSame($snapshot->getSigning(), include $this->keyFile());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function damagedKeyFiles(): array
+    {
+        return [
+            'zero bytes'          => [''],
+            'cut off mid-write'   => ["<?php\nreturn '" . substr(self::STORED_KEY, 0, 20)],
+            'lost its PHP tag'    => [self::STORED_KEY],
+        ];
+    }
+
+    /**
+     * A damaged file is replaced with a valid key in place, and nothing of
+     * it reaches the page.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('damagedKeyFiles')]
+    public function testRememberKeyReplacesADamagedKeyFile(string $contents): void
+    {
+        $stored = new \Xmf\Key\Basic($this->keyFileStorage(), 'rememberme');
+        file_put_contents($this->keyFile(), $contents);
+        $this->expectOutputString('');
+
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey($stored));
+
+        $this->assertInstanceOf(\Xmf\Key\KeyAbstract::class, $snapshot);
+        $this->assertSame($snapshot->getSigning(), include $this->keyFile());
+        $this->assertSame([E_USER_NOTICE], array_column($warnings, 0));
+    }
+
+    public function testRememberKeyLeavesAKeyFileItCannotReadAlone(): void
+    {
+        $stored = new \Xmf\Key\Basic($this->keyFileStorage(), 'rememberme');
+        mkdir($this->keyFile());
+
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey($stored));
+
+        $this->assertNull($snapshot);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+        $this->assertStringNotContainsString($this->keyDir, $warnings[0][1], 'no filesystem path in the report');
+        $this->assertDirectoryExists($this->keyFile(), 'an unreadable key is not a damaged one');
+    }
+
+    // readRememberClaims() and rememberedUser(): the cookie's own checks.
+
+    private const ACCOUNT_HASH = '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345678';
+
+    private static function account(int $uid = 5, int $level = 1, string $hash = self::ACCOUNT_HASH): \XoopsUser
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/user.php';
+        $user = new \XoopsUser();
+        $user->setVar('uid', $uid);
+        $user->setVar('level', $level);
+        $user->setVar('pass', $hash);
+
+        return $user;
+    }
+
+    private static function members(\XoopsUser|false $user): object
+    {
+        return new class ($user) {
+            public function __construct(private \XoopsUser|false $user)
+            {
+            }
+
+            public function getUser(int $uid): \XoopsUser|false
+            {
+                return 5 === $uid ? $this->user : false;
+            }
+        };
+    }
+
+    /**
+     * A token signed with the stored key; $claims override the issued ones.
+     *
+     * @param array<string, mixed> $claims
+     */
+    private static function token(array $claims = [], int $lifetime = 3600, string $key = self::STORED_KEY): string
+    {
+        $snapshot = self::storedKey($key);
+        $issued   = ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), $key), 'fgen' => ''];
+
+        return \Xmf\Jwt\TokenFactory::build($snapshot, $claims + $issued, $lifetime);
+    }
+
+    public function testReadRememberClaimsRefusesAMalformedTokenWithoutThrowing(): void
+    {
+        $key = self::storedKey(self::STORED_KEY);
+        $b64 = static fn (string $json): string => rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
+        // firebase/php-jwt indexes its algorithm table with the header's alg before
+        // checking the signature: an array alg is a TypeError, not an exception it maps
+        $arrayAlg = $b64('{"alg":["HS256"],"typ":"JWT"}') . '.' . $b64('{"uid":5}') . '.c2ln';
+
+        foreach ([['an', 'array'], 12, '', 'not.a.token', $arrayAlg, self::token() . 'x'] as $token) {
+            $this->assertFalse(\XoopsUserUtility::readRememberClaims($key, $token), var_export($token, true));
+        }
+        $this->assertSame(5, \XoopsUserUtility::readRememberClaims($key, self::token())->uid);
+    }
+
+    public function testRememberedUserAcceptsAnIssuedTokenAndReturnsItsFactorGeneration(): void
+    {
+        $user = self::account();
+
+        $this->assertSame(['user' => $user, 'fgen' => ''], \XoopsUserUtility::rememberedUser(self::token(), self::members($user), self::storedKey(self::STORED_KEY)));
+        $this->assertSame(['user' => $user, 'fgen' => 'gen1'], \XoopsUserUtility::rememberedUser(self::token(['fgen' => 'gen1']), self::members($user), self::storedKey(self::STORED_KEY)));
+    }
+
+    public function testRememberedUserReadsATokenWithoutAFactorClaimAsTheEmptyGeneration(): void
+    {
+        $snapshot = self::storedKey(self::STORED_KEY);
+        $token    = \Xmf\Jwt\TokenFactory::build($snapshot, ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), self::STORED_KEY)], 3600);
+
+        $this->assertSame('', \XoopsUserUtility::rememberedUser($token, self::members(self::account()), $snapshot)['fgen'] ?? null);
+    }
+
+    /** @return array<string, array{\Closure(): array{mixed, object}}> */
+    public static function refusedRememberCookies(): array
+    {
+        $members = static fn (): object => self::members(self::account());
+
+        return [
+            'not a string'                 => [static fn (): array => [['token'], $members()]],
+            'tampered signature'           => [static fn (): array => [self::token() . 'x', $members()]],
+            'signed with another key'      => [static fn (): array => [self::token([], 3600, str_repeat('0', 128)), $members()]],
+            'expired'                      => [static fn (): array => [self::token([], -60), $members()]],
+            'no expiry claim'              => [static fn (): array => [self::token([], 0), $members()]],
+            // json_encode() drops a zero fraction, so only a real fraction stays a float
+            'expiry not an integer'        => [static fn (): array => [self::token(['exp' => time() + 3600.5], 0), $members()]],
+            'uid as a string'              => [static fn (): array => [self::token(['uid' => '5']), $members()]],
+            // never handed to the member handler, which takes an id
+            'uid as an array'              => [static fn (): array => [self::token(['uid' => [5]]), $members()]],
+            'uid zero'                     => [static fn (): array => [self::token(['uid' => 0]), $members()]],
+            'uid of a missing account'     => [static fn (): array => [self::token(['uid' => 6]), $members()]],
+            'account answers another uid'  => [static fn (): array => [self::token(), self::members(self::account(7))]],
+            'account deactivated'          => [static fn (): array => [self::token(), self::members(self::account(5, 0))]],
+            'password changed since issue' => [static fn (): array => [self::token(), self::members(self::account(5, 1, '$2y$10$another'))]],
+            'fingerprint missing'          => [static fn (): array => [self::token(['pfp' => null]), $members()]],
+            'fingerprint not a string'     => [static fn (): array => [self::token(['pfp' => ['x']]), $members()]],
+            'fingerprint of another hash'  => [static fn (): array => [self::token(['pfp' => str_repeat('0', 64)]), $members()]],
+            'factor claim not a string'    => [static fn (): array => [self::token(['fgen' => 1]), $members()]],
+            'factor claim null'            => [static fn (): array => [self::token(['fgen' => null]), $members()]],
+        ];
+    }
+
+    /**
+     * @param \Closure(): array{mixed, object} $case the cookie value and the member handler
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('refusedRememberCookies')]
+    public function testRememberedUserRefusesACookieThatFailsAnyCheck(\Closure $case): void
+    {
+        [$token, $members] = $case();
+        [$result, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberedUser($token, $members, self::storedKey(self::STORED_KEY)));
+
+        $this->assertFalse($result);
+        $this->assertSame([], $warnings, 'a refused cookie is refused silently');
+    }
+
+    /**
+     * Runs the key storage in a child PHP with OPcache on and timestamp
+     * validation off, where a cached copy of a key file is served until it is
+     * dropped. Each scenario also runs against plain \Xmf\Key\FileStorage,
+     * which must serve the stale copy, so the test proves it reaches OPcache.
+     */
+    public function testRememberKeyStorageNeverServesAStaleOpcacheCopy(): void
+    {
+        if (!extension_loaded('Zend OPcache')) {
+            $this->markTestSkipped('OPcache is not loaded in this PHP build.');
+        }
+        $dir = sys_get_temp_dir() . '/xoops-remember-opcache-' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        $this->keyDir = $dir;
+        $script = $dir . '/child.php';
+        file_put_contents($script, '<?php
+            define("XOOPS_ROOT_PATH", ' . var_export(XOOPS_ROOT_PATH, true) . ');
+            require XOOPS_ROOT_PATH . "/xoops_lib/vendor/autoload.php";
+            require XOOPS_ROOT_PATH . "/class/userutility.php";
+            $dir = ' . var_export($dir, true) . ';
+            $result = [];
+            foreach (["xoops" => XoopsUserUtility::rememberKeyStorage($dir, "unit"), "xmf" => new \Xmf\Key\FileStorage($dir, "unit")] as $kind => $storage) {
+                // one key file per scenario and storage, so no scenario sees another one\'s cached copy
+                $plant = static function (string $name, string $contents) use ($dir, $kind): string {
+                    $file = "$dir/unit-key-$kind$name.php";
+                    file_put_contents($file, $contents);
+                    touch($file, time() - 60); // older than opcache.file_update_protection, so it is cached
+                    return $file;
+                };
+                // a key replaced through the storage is read back, not the cached old one
+                $file = $plant("save", "<?php return \"old-key\";");
+                $storage->fetch($kind . "save");
+                $cached = opcache_is_script_cached($file);
+                $storage->save($kind . "save", "new-key");
+                $result[$kind]["save"] = [$cached, $storage->fetch($kind . "save")];
+                // a damaged copy in the cache is not mistaken for the file on disk
+                $file = $plant("damaged", "");
+                $storage->fetch($kind . "damaged");
+                $cached = opcache_is_script_cached($file);
+                file_put_contents($file, "<?php return \"repaired-key\";");
+                $result[$kind]["damaged"] = [$cached, $storage->fetch($kind . "damaged")];
+                // a cached key of the wrong form is not mistaken for the well-formed file on disk
+                $file = $plant("malformed", "<?php return \"not-hex\";");
+                $storage->fetch($kind . "malformed");
+                file_put_contents($file, "<?php return \"" . str_repeat("ab", 32) . "\";");
+                $result[$kind]["malformed"] = $storage->fetch($kind . "malformed");
+                // a deleted key is gone, so create() writes a new one
+                $plant("delete", "<?php return \"old-key\";");
+                $storage->fetch($kind . "delete");
+                $storage->delete($kind . "delete");
+                $result[$kind]["delete"] = $storage->exists($kind . "delete");
+            }
+            echo json_encode($result);
+        ');
+        $command = [PHP_BINARY, '-n', '-d', 'opcache.enable_cli=1', '-d', 'opcache.validate_timestamps=0',
+            '-d', 'opcache.enable_file_override=1', $script];
+        // PHP 8.5 builds OPcache in; before that it is a Zend extension to load
+        if (PHP_VERSION_ID < 80500) {
+            array_splice($command, 2, 0, ['-d', 'extension_dir=' . ini_get('extension_dir'), '-d', 'zend_extension=opcache']);
+        }
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        proc_close($process);
+        $result = json_decode((string) $out, true);
+        $this->assertIsArray($result, $out . $err);
+
+        $this->assertSame(['save' => [true, 'old-key'], 'damaged' => [true, 1], 'malformed' => 'not-hex', 'delete' => true], $result['xmf'], 'the child did not reach OPcache');
+        $this->assertSame(['save' => [true, 'new-key'], 'damaged' => [true, 'repaired-key'], 'malformed' => str_repeat('ab', 32), 'delete' => false], $result['xoops']);
+    }
+
+    public function testRememberedUserKeepsTheCookieWhenTheAccountCannotBeRead(): void
+    {
+        $members = new class {
+            public function getUser(int $uid): never
+            {
+                throw new \RuntimeException('database unavailable');
+            }
+        };
+
+        $this->assertNull(\XoopsUserUtility::rememberedUser(self::token(), $members, self::storedKey(self::STORED_KEY)));
+    }
+
+    public function testRememberCookieNameIsEmptyWhenTheFeatureIsOff(): void
+    {
+        $saved = $GLOBALS['xoopsConfig'] ?? null;
+        try {
+            foreach (['' => '', '0' => '', 'xoops_user' => 'xoops_user'] as $setting => $name) {
+                $GLOBALS['xoopsConfig']['usercookie'] = (string) $setting;
+                $this->assertSame($name, \XoopsUserUtility::rememberCookieName(), var_export($setting, true));
+            }
+            $GLOBALS['xoopsConfig']['usercookie'] = ['xoops_user'];
+            $this->assertSame('', \XoopsUserUtility::rememberCookieName());
+            unset($GLOBALS['xoopsConfig']['usercookie']);
+            $this->assertSame('', \XoopsUserUtility::rememberCookieName());
+        } finally {
+            $GLOBALS['xoopsConfig'] = $saved;
+        }
+    }
+
+    /**
+     * The real helper, loaded into a namespace where xoops_setcookie() records
+     * its arguments and the site is served over HTTPS for example.org.
+     */
+    public function testClearRememberCookieRemovesBothFormsWithTheFlagsItWasIssuedWith(): void
+    {
+        $ns = __NAMESPACE__ . '\\ClearCookieSandbox';
+        if (!class_exists($ns . '\\XoopsUserUtility', false)) {
+            // Test code only: the shipped file is evaluated into a test namespace, as
+            // LoginSessionBehaviourTest does, so its unqualified calls reach the recorder.
+            define($ns . '\\XOOPS_PROT', 'https://');
+            define($ns . '\\XOOPS_COOKIE_DOMAIN', 'example.org');
+            eval('namespace ' . $ns . '; function xoops_setcookie(string $name, ?string $value = "", int $expire = 0, ?string $path = "/", ?string $domain = "", ?bool $secure = null, bool $httponly = true): bool'
+                . ' { $GLOBALS["clearCookieCalls"][] = [$name, $value, $expire < time(), $path, $domain, $secure, $httponly]; return true; }');
+            $source = (string) file_get_contents(XOOPS_ROOT_PATH . '/class/userutility.php');
+            $this->assertStringStartsWith('<?php', $source);
+            eval('namespace ' . $ns . ";\n" . substr($source, strlen('<?php')));
+        }
+        $class = $ns . '\\XoopsUserUtility';
+        $saved = $GLOBALS['xoopsConfig'] ?? null;
+        try {
+            foreach (['', '0'] as $off) {
+                $GLOBALS['xoopsConfig']['usercookie'] = $off;
+                $GLOBALS['clearCookieCalls']          = [];
+                $class::clearRememberCookie();
+                $this->assertSame([], $GLOBALS['clearCookieCalls'], 'setcookie() refuses an empty name');
+            }
+            $GLOBALS['xoopsConfig']['usercookie'] = 'xoops_user';
+            $GLOBALS['clearCookieCalls']          = [];
+            $class::clearRememberCookie();
+            // [name, value, expired, path, domain, secure, httponly]
+            $this->assertSame([
+                ['xoops_user', null, true, '/', 'example.org', true, true],
+                ['xoops_user', null, true, '/', '', true, true],
+            ], $GLOBALS['clearCookieCalls']);
+        } finally {
+            $GLOBALS['xoopsConfig'] = $saved;
+            unset($GLOBALS['clearCookieCalls']);
+        }
+    }
+
+    public function testRememberedUserKeepsTheCookieWhenNoSigningKeyIsAvailable(): void
+    {
+        [$result, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberedUser(self::token(), self::members(self::account()), self::storedKey('')));
+
+        $this->assertNull($result);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
     }
 
     /**

@@ -41,13 +41,25 @@ with debugging off, so only fatal errors would reach a log.
 - Sign-in without "remember me" signs in and stores no remember-me cookie;
   with it, one HttpOnly cookie is stored.
 - A second client holding only that cookie gets a signed-in session of its
-  own, and the session holds on its next request.
+  own, and the session holds on its next request. The restore neither renews
+  nor removes the cookie.
 - Sign-out through `user.php` with the Profile module inactive ends the
   session and removes the cookie.
+- A restore into an anonymous session moves it to a new session ID and keeps
+  none of its data.
+- A tampered cookie is refused and removed.
+- With the remember-me key file unreadable (a folder in its place) the
+  visitor stays anonymous and keeps the cookie, and one warning is logged;
+  once the key is back, the same cookie restores.
+- An empty (damaged) key file is replaced once and one notice is logged: the
+  cookie signed with the old key is refused and removed, and the cookie of a
+  new sign-in restores.
 - With Profile active: sign-in through Profile's route; Profile's sign-out
   asks for confirmation, refuses a confirmation without its security token
   and signs out with it; the `user.php` sign-out link, which Profile
   redirects, signs out as well.
+- With remember-me disabled (no cookie name), sign-in issues no cookie, an
+  old cookie is neither read nor removed, and sign-out works.
 
 The sign-out helper follows a route as a browser does: it follows same-site
 redirects and submits a confirmation form when one is shown.

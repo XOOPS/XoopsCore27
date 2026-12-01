@@ -193,7 +193,8 @@ try {
     $plain = [];
     $response = authSignIn($site, $plain, false);
     authCheck(authUid($site, $plain) === 1, 'Sign-in without "remember me" did not sign in: ' . $response['headers']);
-    authCheck(!isset($plain[$cookieName]), 'Sign-in without "remember me" left a remember-me cookie: ' . $response['headers']);
+    // On any path, not only the '/' the jar models.
+    authCheck(!isset($plain[$cookieName]) && authIssued($response, $cookieName) === [], 'Sign-in without "remember me" stored a remember-me cookie: ' . $response['headers']);
 
     $remembered = [];
     $response = authSignIn($site, $remembered, true);
@@ -226,7 +227,7 @@ try {
     $response = authSignIn($site, $profile, true, '/modules/profile/user.php');
     authCheck(authUid($site, $profile) === 1 && isset($profile[$cookieName]), 'Sign-in through Profile with "remember me" failed: ' . $response['headers']);
     $sessionId = $profile['PHPSESSID'];
-    $page =$site->request('/modules/profile/user.php?op=logout', $profile);
+    $page = $site->request('/modules/profile/user.php?op=logout', $profile);
     $form = authTokenForm($page);
     authCheck($form !== null && authUid($site, $profile) === 1, 'Profile sign-out did not ask for confirmation: ' . substr(strip_tags($page['body']), 0, 500));
     $tokenless = array_filter($form['fields'], static fn ($name) => !str_starts_with($name, 'XOOPS_TOKEN'), ARRAY_FILTER_USE_KEY);

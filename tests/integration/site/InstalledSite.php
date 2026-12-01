@@ -51,8 +51,8 @@ final class InstalledSite
     private $server = null;
     /** @var list<string> */
     private array $tables = [];
-    /** Whether start() created $temp, so stop() may remove it. */
-    private bool $ownsTemp = false;
+    /** The resolved path of $temp, recorded when start() created it; '' until then. stop() removes nothing outside it. */
+    private string $ownedRoot = '';
     /** @var array<string, int> bytes of each log file newProblems() has read */
     private array $logOffsets = [];
 
@@ -103,7 +103,7 @@ final class InstalledSite
         // Only a directory this run created is ever removed: an existing path
         // under the random name is someone else's, and is refused.
         self::check(!file_exists($this->temp) && mkdir($this->temp, 0700), 'Cannot create the temporary root ' . $this->temp);
-        $this->ownsTemp = true;
+        $this->ownedRoot = (string) realpath($this->temp);
         self::copyTree($this->source, $this->docroot);
         foreach (['data', 'data/data', 'data/configs', 'data/caches', 'data/caches/smarty_compile', 'data/caches/smarty_cache', 'data/caches/xoops_cache', 'data/logs'] as $dir) {
             mkdir($this->temp . '/' . $dir, 0700);
@@ -145,17 +145,24 @@ final class InstalledSite
         $this->server = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_log=' . $this->temp . '/php-error.log', '-d', 'session.name=PHPSESSID', '-d', 'session.serialize_handler=php_serialize', '-d', 'disable_functions=mail,popen', '-d', 'SMTP=127.0.0.1', '-d', 'smtp_port=1', '-S', $address, '-t', $this->docroot], [['pipe', 'r'], ['file', $this->temp . '/server.log', 'a'], ['file', $this->temp . '/server.log', 'a']], $pipes, $this->docroot, null, ['create_no_window' => true]);
         self::check(is_resource($this->server), 'Could not start HTTP server');
         fclose($pipes[0]);
-        // A refused connection while the server starts is expected, not a warning.
+        // The port was released before the server bound it, so another process
+        // may hold it: the server is ready only once it serves a marker that
+        // exists in this run's docroot alone. A refused connection while the
+        // server starts is expected, not a warning.
+        $marker = bin2hex(random_bytes(16));
+        file_put_contents($this->docroot . '/fixture-ready.txt', $marker);
+        $probe = stream_context_create(['http' => ['timeout' => 1, 'ignore_errors' => true, 'follow_location' => 0, 'header' => 'Connection: close']]);
         set_error_handler(static fn (): bool => true);
         try {
-            for ($i = 0, $ready = false; $i < 100 && $ready === false; ++$i) {
-                $ready = stream_socket_client('tcp://' . $address, $errno, $error, 0.1);
-                $ready === false ? usleep(50000) : fclose($ready);
+            for ($i = 0, $ready = false; $i < 100 && !$ready; ++$i) {
+                $ready = file_get_contents($this->url . '/fixture-ready.txt', false, $probe) === $marker;
+                $ready || usleep(50000);
             }
         } finally {
             restore_error_handler();
+            unlink($this->docroot . '/fixture-ready.txt');
         }
-        self::check($ready !== false, 'HTTP server did not start: ' . $this->serverLog());
+        self::check($ready, 'HTTP server did not start on ' . $address . ': ' . $this->serverLog());
     }
 
     /**
@@ -379,22 +386,30 @@ final class InstalledSite
         $this->server = null;
         // The copied site holds secure.php with the database password: it is
         // removed even when dropping the tables fails (mysqli throws by default).
+        // A table that cannot be dropped does not stop the others; the failures
+        // are reported once everything else is cleaned up.
+        $errors = [];
         try {
             if ($this->db instanceof mysqli) {
-                $this->db->query('SET FOREIGN_KEY_CHECKS=0');
-                foreach ($this->tables as $table) {
-                    $this->db->query('DROP TABLE IF EXISTS `' . $table . '`');
+                foreach (array_merge(['SET FOREIGN_KEY_CHECKS=0'], array_map(static fn ($table) => 'DROP TABLE IF EXISTS `' . $table . '`', $this->tables)) as $sql) {
+                    try {
+                        $this->db->query($sql);
+                    } catch (Throwable $e) {
+                        $errors[] = $sql . ': ' . $e->getMessage();
+                    }
                 }
                 $this->db->close();
             }
         } finally {
             $this->db = null;
-            // Never through a link: a root replaced by one would move the boundary.
-            if ($this->ownsTemp && !is_link($this->temp) && is_dir($this->temp)) {
-                self::removeTree($this->temp, (string) realpath($this->temp));
+            // Bounded by the root recorded at creation, never by a fresh realpath():
+            // a root replaced by a link resolves elsewhere and removes nothing.
+            if ($this->ownedRoot !== '' && !is_link($this->temp) && is_dir($this->temp)) {
+                self::removeTree($this->temp, $this->ownedRoot);
             }
-            $this->ownsTemp = false;
+            $this->ownedRoot = '';
         }
+        self::check($errors === [], 'Could not drop the generated tables: ' . implode('; ', $errors));
     }
 
     /**

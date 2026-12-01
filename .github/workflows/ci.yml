@@ -59,6 +59,13 @@ jobs:
           XOOPS_2FA_TEST_USER: root
           XOOPS_2FA_TEST_PASSWORD: integration-only
         run: php tests/integration/twofactor/site-smoke.php
+      - name: Run installed-site sign-in and sign-out flows
+        env:
+          XOOPS_2FA_TEST_DATABASE: xoops_twofactor_test
+          XOOPS_2FA_TEST_HOST: 127.0.0.1
+          XOOPS_2FA_TEST_USER: root
+          XOOPS_2FA_TEST_PASSWORD: integration-only
+        run: php tests/integration/auth/run.php
 
   tests:
     name: PHP ${{ matrix.php }}${{ matrix.deps && format(' / {0}', matrix.deps) || '' }}${{ matrix.coverage && ' / Coverage' || '' }}

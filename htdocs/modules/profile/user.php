@@ -113,12 +113,8 @@ if ($op === 'logout') {
     // Regenerate a new session id and destroy old session
     $GLOBALS['sess_handler']->regenerate_id(true);
     $_SESSION = [];
-    // The remember-me cookie name is a site setting and is empty when the
-    // feature is disabled; setcookie() rejects an empty name.
-    if (!empty($GLOBALS['xoopsConfig']['usercookie'])) {
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600, '/', XOOPS_COOKIE_DOMAIN, 0);
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600, '/');
-    }
+    xoops_load('XoopsUserUtility');
+    XoopsUserUtility::clearRememberCookie();
     // clear entry from online users table
     if (is_object($GLOBALS['xoopsUser'])) {
         /** @var XoopsOnlineHandler $online_handler */

@@ -204,7 +204,8 @@ if ($job['request'] === 'challenge') {
     // when the challenge is reached in a different request from the password.
     require XOOPS_ROOT_PATH . '/include/checklogin2fa.php';
 }
-require XOOPS_ROOT_PATH . '/include/loginsession.php';
+// once: the common-auth slice loads it as well
+require_once XOOPS_ROOT_PATH . '/include/loginsession.php';
 if ($job['request'] === 'begin') {
     $row = $handler->getRow($job['uid']);
     xoops_login_begin_challenge($user, $handler->stateOfRow($row), $row['generation'], true, '');

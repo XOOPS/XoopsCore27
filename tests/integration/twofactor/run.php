@@ -216,7 +216,7 @@ try {
     // Execute the complete cookie/session gate from common.php, keeping its
     // code unchanged. The enclosing site bootstrap is outside this fixture.
     $common = file_get_contents(XOOPS_ROOT_PATH . '/include/common.php');
-    $start = strpos($common, '$rememberClaims = false;');
+    $start = strpos($common, "require_once XOOPS_ROOT_PATH . '/include/loginsession.php';");
     check($start !== false, 'Common auth block start changed');
     $endMarker = 'unset($factorRow, $endSession);';
     $end = strpos($common, $endMarker, $start);

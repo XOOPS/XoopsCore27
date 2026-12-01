@@ -48,7 +48,7 @@ final class LoginPathSplitTest extends TestCase
         // declaration is removed with the brace walk below; what remains must
         // be the open tag, comments and the access guard only.
         $topLevel = $this->sourceContent;
-        foreach (['xoops_login_authenticate', 'xoops_login_begin_challenge', 'xoops_login_establish_session', 'xoops_login_set_session'] as $name) {
+        foreach (['xoops_login_authenticate', 'xoops_login_begin_challenge', 'xoops_login_establish_session', 'xoops_login_set_session', 'xoops_login_seed_session', 'xoops_login_restore_remembered'] as $name) {
             $start = strpos($topLevel, 'function ' . $name . '(');
             self::assertNotFalse($start);
             $body = $this->functionBody($name);
@@ -101,7 +101,8 @@ final class LoginPathSplitTest extends TestCase
         self::assertStringNotContainsString("getString('rememberme'", $body);
         $session = $this->functionBody('xoops_login_set_session');
         self::assertStringContainsString('regenerate_id(true)', $session);
-        self::assertStringContainsString("\$_SESSION['xoopsUserId'] = \$user->getVar('uid');", $session);
+        self::assertStringContainsString('xoops_login_seed_session($user, $factorGeneration, $verified);', $session);
+        self::assertStringContainsString("\$_SESSION['xoopsUserId'] = \$user->getVar('uid');", $this->functionBody('xoops_login_seed_session'));
     }
 
     #[Test]

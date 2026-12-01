@@ -86,10 +86,8 @@ $completeEnrolment = static function (array $result) use ($handler, $uid, &$user
     }
     $row = $current;
     xoops_login_set_session($user, $result['generation'], true);
-    if (!empty($GLOBALS['xoopsConfig']['usercookie'])) {
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600, '/', XOOPS_COOKIE_DOMAIN, 0, true);
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600);
-    }
+    xoops_load('XoopsUserUtility');
+    XoopsUserUtility::clearRememberCookie();
     $codes   = $result['codes'];
     $message = _US_2FAM_DONE;
     unset($_SESSION['xoops2faSetup']);

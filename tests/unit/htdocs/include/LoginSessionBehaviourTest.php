@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Include;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\Attributes\Test;
@@ -69,10 +70,20 @@ final class LoginSessionBehaviourTest extends TestCase
         $GLOBALS['sandboxKey']          = null;
         $GLOBALS['sandboxRow']          = null;
         $GLOBALS['sandboxRotate']       = true;
+        $GLOBALS['sandboxRotateChangesId'] = true;
+        $GLOBALS['sandboxSessionId']    = 'anonymous-id';
+        $GLOBALS['sandboxRemembered']   = false;
         $GLOBALS['sess_handler']        = new class {
             public function regenerate_id(bool $delete): bool
             {
                 $GLOBALS['sandboxLog'][] = 'regenerate_id:uid=' . ($_SESSION['xoopsUserId'] ?? 'none');
+                if ('throws' === $GLOBALS['sandboxRotate']) {
+                    throw new \ErrorException('session store unavailable');
+                }
+                // with rotation turned off, the real handler reports success and keeps the id
+                if ($GLOBALS['sandboxRotate'] && $GLOBALS['sandboxRotateChangesId']) {
+                    $GLOBALS['sandboxSessionId'] = 'rotated-id';
+                }
                 return $GLOBALS['sandboxRotate'];
             }
         };
@@ -450,6 +461,158 @@ final class LoginSessionBehaviourTest extends TestCase
         }
     }
 
+    /** @return array<string, array{array<string, mixed>, array<string, mixed>, string}> session, cookies, cookie name */
+    public static function requestsWithoutACookieToCheck(): array
+    {
+        return [
+            'session already signed in' => [['xoopsUserId' => 7], ['xoops_user' => 'token'], 'xoops_user'],
+            'second factor pending'     => [['xoops2faPending' => ['uid' => 5]], ['xoops_user' => 'token'], 'xoops_user'],
+            'feature disabled'          => [[], ['xoops_user' => 'token'], ''],
+            'no cookie sent'            => [[], [], 'xoops_user'],
+            'empty cookie'              => [[], ['xoops_user' => ''], 'xoops_user'],
+        ];
+    }
+
+    /**
+     * Nothing is read (no key, no account) and nothing is written.
+     *
+     * @param array<string, mixed> $session
+     * @param array<string, mixed> $cookies
+     */
+    #[Test]
+    #[DataProvider('requestsWithoutACookieToCheck')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function theRestoreDoesNothingWithoutACookieToCheck(array $session, array $cookies, string $cookieName): void
+    {
+        $GLOBALS['xoopsConfig']['usercookie'] = $cookieName;
+        $_SESSION = $session;
+        $_COOKIE  = $cookies;
+
+        self::assertSame('none', $this->restore());
+        self::assertSame([], $GLOBALS['sandboxLog']);
+        self::assertSame($session, $_SESSION);
+    }
+
+    /** @return array<string, array{mixed, mixed, bool, bool}> remembered result, factor row, rotation succeeds, rotation changes the id */
+    public static function cookiesThatCannotBeCheckedNow(): array
+    {
+        $valid = ['fgen' => ''];
+
+        return [
+            'no signing key'               => [null, null, true, true],
+            'factor lookup fails'          => [$valid, 'throws', true, true],
+            'session rotation fails'       => [$valid, null, false, true],
+            'rotation leaves the same id'  => [$valid, null, true, false],
+            'rotation throws'              => [$valid, null, 'throws', true],
+        ];
+    }
+
+    /**
+     * The visitor stays anonymous and keeps the cookie for a later request.
+     */
+    #[Test]
+    #[DataProvider('cookiesThatCannotBeCheckedNow')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aCookieThatCannotBeCheckedNowIsKept(mixed $remembered, mixed $row, bool|string $rotates, bool $changesId): void
+    {
+        $this->rememberRequest($remembered);
+        // an exception cannot cross into the separate process as provider data
+        $GLOBALS['sandboxRow']            = 'throws' === $row ? new \RuntimeException('down') : $row;
+        $GLOBALS['sandboxRotate']         = $rotates;
+        $GLOBALS['sandboxRotateChangesId'] = $changesId;
+
+        self::assertSame('unavailable', $this->restore());
+        self::assertSame(['other' => 'stale'], $_SESSION);
+        self::assertSame([], array_filter($GLOBALS['sandboxLog'], static fn (string $l): bool => str_starts_with($l, 'setcookie:')));
+    }
+
+    /** @return array<string, array{mixed, mixed}> remembered result, factor row */
+    public static function refusedCookies(): array
+    {
+        return [
+            'refused by its own checks'      => [false, null],
+            'account enrolled'               => [['fgen' => 'gen1'], ['state' => 'enrolled', 'generation' => 'gen1']],
+            'row this code cannot check'     => [['fgen' => 'gen1'], ['state' => 'future', 'generation' => 'gen1']],
+            'factor changed since issue'     => [['fgen' => 'gen1'], ['state' => 'disabled', 'generation' => 'gen2']],
+            'row removed since issue'        => [['fgen' => 'gen1'], null],
+            'issued before the factor claim' => [['fgen' => ''], ['state' => 'disabled', 'generation' => 'gen1']],
+        ];
+    }
+
+    /**
+     * Both cookie forms are expired and the session is not touched.
+     */
+    #[Test]
+    #[DataProvider('refusedCookies')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aRefusedCookieIsRemoved(mixed $remembered, mixed $row): void
+    {
+        $this->rememberRequest($remembered);
+        $GLOBALS['sandboxRow'] = $row;
+
+        self::assertSame('rejected', $this->restore());
+        self::assertSame(['other' => 'stale'], $_SESSION);
+        self::assertSame(2, count(array_keys($GLOBALS['sandboxLog'], 'setcookie:xoops_user:expire', true)));
+        self::assertSame([], array_filter($GLOBALS['sandboxLog'], static fn (string $l): bool => str_starts_with($l, 'regenerate_id')));
+    }
+
+    /** @return array<string, array{string, mixed, string}> token generation, factor row, stamped generation */
+    public static function acceptedCookies(): array
+    {
+        return [
+            'account without a factor row' => ['', null, ''],
+            'factor disabled, same generation' => ['gen1', ['state' => 'disabled', 'generation' => 'gen1'], 'gen1'],
+        ];
+    }
+
+    /**
+     * The identifier changes first, then the session is replaced as a password
+     * sign-in replaces it, and no cookie is written: the restore never renews.
+     */
+    #[Test]
+    #[DataProvider('acceptedCookies')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function anAcceptedCookieSignsInToAFreshEmptySession(string $fgen, mixed $row, string $stamped): void
+    {
+        $this->rememberRequest(['fgen' => $fgen]);
+        $GLOBALS['sandboxRow'] = $row;
+
+        self::assertSame('restored', $this->restore());
+        self::assertNotSame('anonymous-id', $GLOBALS['sandboxSessionId']);
+        self::assertSame([
+            'xoopsUserId'        => 5,
+            'xoopsUserGroups'    => [2],
+            'xoops2faGeneration' => $stamped,
+            'xoops2faVerified'   => false,
+            'xoopsUserTheme'     => 'default',
+        ], $_SESSION);
+        self::assertSame(['rememberedUser:the-token', 'getRow:5', 'regenerate_id:uid=none'], $GLOBALS['sandboxLog']);
+    }
+
+    /**
+     * An anonymous visitor holding a remember-me cookie whose checks give $remembered.
+     *
+     * @param mixed $remembered what XoopsUserUtility::rememberedUser() returns; an
+     *                          array gets the sandbox account added under 'user'
+     */
+    private function rememberRequest(mixed $remembered): void
+    {
+        $_SESSION = ['other' => 'stale'];
+        $_COOKIE  = ['xoops_user' => 'the-token'];
+        $GLOBALS['sandboxRemembered'] = is_array($remembered) ? ['user' => $this->user()] + $remembered : $remembered;
+    }
+
+    private function restore(): string
+    {
+        $fn = self::NS . '\\xoops_login_restore_remembered';
+
+        return $fn(new \stdClass());
+    }
+
     /**
      * @param int[] $groups
      */
@@ -502,7 +665,20 @@ final class LoginSessionBehaviourTest extends TestCase
         class XoopsUserUtility {
             public static function rememberKey(): ?\Xmf\Key\KeyAbstract { $GLOBALS['sandboxLog'][] = 'rememberKey'; return $GLOBALS['sandboxKey']; }
             public static function rememberFingerprint(object $user, string $signing): string { return 'fp-of-' . $user->getVar('pass'); }
+            public static function rememberCookieName(): string { $n = $GLOBALS['xoopsConfig']['usercookie'] ?? ''; return is_string($n) ? $n : ''; }
+            // as the real helper: nothing for an empty name, else both cookie forms
+            public static function clearRememberCookie(): void {
+                if ('' !== self::rememberCookieName()) {
+                    xoops_setcookie(self::rememberCookieName(), null, time() - 3600);
+                    xoops_setcookie(self::rememberCookieName(), null, time() - 3600);
+                }
+            }
+            public static function rememberedUser(mixed $token, object $members): array|false|null {
+                $GLOBALS['sandboxLog'][] = 'rememberedUser:' . (is_string($token) ? $token : gettype($token));
+                return $GLOBALS['sandboxRemembered'];
+            }
         }
+        function session_id(): string { return $GLOBALS['sandboxSessionId']; }
         function xoops_loadLanguage(string $name): void { $GLOBALS['sandboxLog'][] = 'loadLanguage:' . $name; }
         function xoops_load(string $name): void {}
         function xoops_validateThemeName(string $name): string { return $name; }

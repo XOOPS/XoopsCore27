@@ -85,10 +85,8 @@ function xoops_login_authenticate(string $uname, string $pass)
  */
 function xoops_login_begin_challenge(XoopsUser $user, string $state, string $generation, bool $remember, string $redirect, ?string $method = null): never
 {
-    if (!empty($GLOBALS['xoopsConfig']['usercookie'])) {
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600, '/', XOOPS_COOKIE_DOMAIN, 0, true);
-        xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600);
-    }
+    xoops_load('XoopsUserUtility');
+    XoopsUserUtility::clearRememberCookie();
     if (!$GLOBALS['sess_handler']->regenerate_id(true)) {
         $_SESSION = [];
         redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE, false);
@@ -175,9 +173,9 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
         // An enrolled account never receives a cookie in this phase, whatever
         // the policy; a cookie for any other account carries the row's
         // generation so a later enrolment or reset revokes it.
+        xoops_load('XoopsUserUtility');
         $rememberKey = null;
         if ($remember && !$factorEnrolled) {
-            xoops_load('XoopsUserUtility');
             $rememberKey = XoopsUserUtility::rememberKey();
         }
         if (null !== $rememberKey) {
@@ -198,8 +196,7 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
                 true,
             );
         } else {
-            xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600, '/', XOOPS_COOKIE_DOMAIN, 0, true);
-            xoops_setcookie($GLOBALS['xoopsConfig']['usercookie'], null, time() - 3600);
+            XoopsUserUtility::clearRememberCookie();
         }
     }
 
@@ -235,6 +232,25 @@ function xoops_login_set_session(XoopsUser $user, string $factorGeneration, bool
         $_SESSION = [];
         throw new \RuntimeException('Session rotation failed');
     }
+    xoops_login_seed_session($user, $factorGeneration, $verified);
+}
+
+/**
+ * Replace the session's contents with a signed-in account's state.
+ *
+ * Shared by password sign-in and the remember-me restore, so both stamp the
+ * same keys. Nothing of the previous contents survives (form tokens, a
+ * pending challenge, anonymous state). The caller rotates the session
+ * identifier first.
+ *
+ * @param XoopsUser $user             the account
+ * @param string    $factorGeneration the factor row's generation ('' when none)
+ * @param bool      $verified         whether a completed challenge or enrolment verified the factor
+ *
+ * @return void
+ */
+function xoops_login_seed_session(XoopsUser $user, string $factorGeneration, bool $verified): void
+{
     $_SESSION = [];
     $_SESSION['xoopsUserId'] = $user->getVar('uid');
     $_SESSION['xoopsUserGroups'] = $user->getGroups();
@@ -244,4 +260,82 @@ function xoops_login_set_session(XoopsUser $user, string $factorGeneration, bool
     if ('' !== $theme && in_array($theme, $GLOBALS['xoopsConfig']['theme_set_allowed'], true)) {
         $_SESSION['xoopsUserTheme'] = $theme;
     }
+}
+
+/**
+ * Sign in from the remember-me cookie when the session holds no account.
+ *
+ * Runs from include/common.php on every request. It does nothing (and reads
+ * no key) when the session is signed in, a second-factor challenge is
+ * pending, the feature is disabled or no cookie was sent.
+ *
+ * The cookie's own checks are XoopsUserUtility::rememberedUser(). Then the
+ * factor: only an account with no row or a disabled one restores from a
+ * cookie (an enrolled row, or one this code cannot check, refuses), and the
+ * token's factor generation must be the row's, so a cookie issued before the
+ * last factor change is refused. The session identifier must then change
+ * before the account is attached, so an identifier someone else chose (a
+ * planted cookie, the SSL bridge's posted identifier) never becomes a signed-in
+ * session, and the session starts empty, as a password sign-in does.
+ *
+ * The cookie is removed only when it is refused. When the check cannot be
+ * made right now (no signing key, a failed factor lookup, a session
+ * identifier that did not change) the visitor stays anonymous and the cookie
+ * is kept for a later request. The cookie is never renewed here: it expires
+ * 30 days after the password sign-in that issued it.
+ *
+ * @param XoopsMemberHandler $memberHandler loads the claimed account
+ *
+ * @return string 'none', 'restored', 'rejected' (cookie removed) or 'unavailable' (cookie kept)
+ */
+function xoops_login_restore_remembered(object $memberHandler): string
+{
+    xoops_load('XoopsUserUtility');
+    $name = XoopsUserUtility::rememberCookieName();
+    if (!empty($_SESSION['xoopsUserId']) || isset($_SESSION['xoops2faPending']) || '' === $name) {
+        return 'none';
+    }
+    // A token is base64url and dots, which the string filter leaves as it is;
+    // a cookie that is not a string reads as ''.
+    $token = \Xmf\Request::getString($name, '', 'COOKIE');
+    if ('' === $token) {
+        return 'none';
+    }
+    $found = XoopsUserUtility::rememberedUser($token, $memberHandler);
+    if (null === $found) {
+        return 'unavailable';
+    }
+    if (false === $found) {
+        XoopsUserUtility::clearRememberCookie();
+
+        return 'rejected';
+    }
+    $user = $found['user'];
+    try {
+        $row = xoops_getHandler('user2fa')->getRow((int) $user->getVar('uid'));
+    } catch (\Throwable $e) {
+        return 'unavailable';
+    }
+    $generation = is_array($row) ? (string) $row['generation'] : '';
+    if ((is_array($row) && XoopsUser2faHandler::ROW_DISABLED !== $row['state']) || !hash_equals($generation, $found['fgen'])) {
+        XoopsUserUtility::clearRememberCookie();
+
+        return 'rejected';
+    }
+    // regenerate_id() reports success without rotating when rotation is
+    // turned off, so the identifier itself is compared. A failing session
+    // store may also throw, under an error handler that turns its warning
+    // into an exception.
+    $previousId = session_id();
+    try {
+        $rotated = $GLOBALS['sess_handler']->regenerate_id(true) && '' !== session_id() && session_id() !== $previousId;
+    } catch (\Throwable $e) {
+        $rotated = false;
+    }
+    if (!$rotated) {
+        return 'unavailable';
+    }
+    xoops_login_seed_session($user, $generation, false);
+
+    return 'restored';
 }

@@ -91,6 +91,8 @@ php tests/integration/twofactor/site-smoke.php
 ```
 
 CI runs this after the concurrency suite. It requires DOM, mysqli and sodium.
+The site comes from `tests/integration/site/InstalledSite.php`, which the
+sign-in and sign-out flows in `tests/integration/auth/` share.
 It installs the shipped schema and seed data under a random table prefix,
 copies the core into a private temporary docroot, and reuses the installed
 vendor directory read-only. A local PHP server runs the actual mainfile,

@@ -1,6 +1,7 @@
 <?php
 /**
- * Two-factor site seed: the accounts, factor rows and policy the smoke run expects
+ * Installed-site seed: the shipped schema and data, the administrator account,
+ * the optional two-factor policy and the Profile module the HTTP runs expect
  *
  * You may not change or alter any portion of this comment or credits
  * of supporting developers from this source code or any supporting source code
@@ -16,9 +17,11 @@
  */
 declare(strict_types=1);
 
-// Installation-only process. The HTTP workers never include this fixture.
-$root = (string) getenv('XOOPS_2FA_HTTP_ROOT');
-if (!preg_match('~/twofactor_http_[a-f0-9]{16}/htdocs$~', str_replace('\\', '/', $root))) {
+// Installation-only process started by InstalledSite::start(). The HTTP
+// workers never include this fixture. Only a docroot InstalledSite generated
+// is accepted: one of the known harness stems plus 16 random hex digits.
+$root = (string) getenv('XOOPS_HTTP_SITE_ROOT');
+if (!preg_match('~/(?:twofactor|auth)_http_[a-f0-9]{16}/htdocs$~', str_replace('\\', '/', $root))) {
     throw new RuntimeException('Invalid disposable docroot');
 }
 $xoopsOption['nocommon'] = true;

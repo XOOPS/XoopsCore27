@@ -20,6 +20,7 @@ Libraries and assets:
 
 Tooling and CI:
 - the source package that GitHub builds for a release holds docs/ (changelogs, lang_diff.txt, license, README and the guides) and extras/ with their files again: both arrived empty. It no longer carries development files: the empty .github, .githooks and tests folders, tools/, upgrade/tests, the test folders of the system admin themes, cliff.toml, codecov.yml and phpstan-constants.stub.php (.gitattributes)
+- CI signs in and out of an installed test site over HTTP on every PHP version: sign-in with and without "remember me", a session restored from the remember-me cookie in a second client, and sign-out through user.php and through the Profile module, whose confirmation token is checked. Each step also fails when the site logs a PHP error, warning, notice or deprecation. The site setup that the two-factor smoke test used is now shared by both (tests/integration/auth/run.php, tests/integration/site/InstalledSite.php, tests/integration/twofactor/site-smoke.php, .github/workflows/ci.yml)
 
 Upgrade:
 - The installer, upgrader and TinyMCE dialogs use Bootstrap 5.3.9 from media/bootstrap5. The upgrade wizard removes 25 retired wizard and editor assets. Webmasters can separately archive recognized stock files from 47 former xBootstrap5 and xSwatch5 theme asset paths under xoops_data after confirming their templates use the shared assets. Customized copies and Bootswatch palettes are preserved.

@@ -26,9 +26,10 @@ require_once __DIR__ . '/modules/system/SourceFileTestTrait.php';
  * is disabled, and setcookie() rejects an empty name on PHP 8, so every logout
  * on such a site failed after the session had already been cleared (#191).
  * Every place that removes the cookie now goes through
- * XoopsUserUtility::clearRememberCookie(), which skips an empty name; the
- * HTTP run in tests/integration/auth signs out of a site with the feature
- * disabled.
+ * XoopsUserUtility::clearRememberCookie(), which skips an empty name. Both
+ * logout routes end the session through xoops_logout_perform() in
+ * include/logout.php; the HTTP run in tests/integration/auth signs out of a
+ * site with the feature disabled.
  *
  * @category  XoopsTest
  * @package   XoopsCore27
@@ -56,17 +57,29 @@ final class LogoutCookieNameGuardTest extends TestCase
     }
 
     #[Test]
+    public function theSharedTeardownClearsTheRememberMeCookieThroughTheGuardedHelper(): void
+    {
+        $this->loadSourceFile('htdocs/include/logout.php');
+        $start = strpos($this->sourceContent, 'function xoops_logout_perform(): never');
+        self::assertNotFalse($start);
+        $logout = substr($this->sourceContent, $start);
+
+        self::assertStringContainsString('XoopsUserUtility::clearRememberCookie();', $logout);
+        self::assertStringNotContainsString('xoops_setcookie(', $this->sourceContent, 'no inline cookie write that could skip the name check');
+    }
+
+    #[Test]
     #[DataProvider('logoutPages')]
-    public function logoutClearsTheRememberMeCookieThroughTheGuardedHelper(string $file): void
+    public function bothLogoutPagesEndTheSessionThroughTheSharedTeardown(string $file): void
     {
         $this->loadSourceFile($file);
         $start = strpos($this->sourceContent, "if (\$op === 'logout') {");
         self::assertNotFalse($start);
-        $end = strpos($this->sourceContent, '// clear entry from online users table', $start);
+        $end = strpos($this->sourceContent, "\n}\n", $start);
         self::assertNotFalse($end);
         $logout = substr($this->sourceContent, $start, $end - $start);
 
-        self::assertStringContainsString('XoopsUserUtility::clearRememberCookie();', $logout);
+        self::assertStringContainsString('xoops_logout_perform();', $logout);
         self::assertStringNotContainsString('xoops_setcookie(', $logout, 'no inline cookie write that could skip the name check');
     }
 }

@@ -58,7 +58,13 @@ class ProfileCorePreload extends XoopsPreloadItem
             $op = Request::getString('op', '', 'GET');
         }
         $from = Request::getString('from', '', 'GET');
-        if (!in_array($op, ['login', '2fa', '2fa_setup', '2fa_manage'], true) && $from !== 'profile') {
+        // A logout confirmation is a POST, and the redirect below keeps only
+        // the query string: it would drop the form body and its token. Both
+        // routes end the session through include/logout.php, so core can
+        // process it.
+        $logoutPost = 'logout' === $op
+            && 'POST' === strtoupper(Request::getString('REQUEST_METHOD', 'GET', 'SERVER'));
+        if (!$logoutPost && !in_array($op, ['login', '2fa', '2fa_setup', '2fa_manage'], true) && $from !== 'profile') {
             header('location: ./modules/profile/user.php' . self::filteredQueryString());
             exit();
         }

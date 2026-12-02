@@ -215,6 +215,20 @@ try {
     authQuiet($site, 'The restore');
     echo "PASS: restore from the remember-me cookie in a separate client\n";
 
+    // A token whose header names its algorithm with no string: before XMF
+    // 1.3.4 RC5 the JWT library threw a TypeError on it, and the request
+    // ended in the error page instead of reading the token as invalid.
+    $segment = static fn (array $data): string => rtrim(strtr(base64_encode(json_encode($data, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    $malformed = $segment(['typ' => 'JWT', 'alg' => ['HS256']]) . '.' . $segment(['uid' => 1, 'exp' => time() + 3600]) . '.' . $segment(['sig']);
+    $forged = [$cookieName => $malformed];
+    $site->request('/user.php', $forged);
+    authCheck(authUid($site, $forged) === null, 'A malformed remember-me cookie signed a client in');
+    $upload = [];
+    $response = $site->request('/ajaxfineupload.php', $upload, ['Authorization' => $malformed]);
+    authCheck($response['status'] === 403 && str_contains($response['body'], 'Invalid request token'), 'ajaxfineupload.php did not refuse a malformed token: ' . $response['headers'] . "\n" . substr($response['body'], 0, 500));
+    authQuiet($site, 'Malformed tokens');
+    echo "PASS: a malformed remember-me cookie and upload token are refused\n";
+
     authSignOut($site, $restored, '/user.php?op=logout');
     authSignedOut($site, $restored, $sessionId, $cookieName, 'Core sign-out');
     $site->request('/user.php', $restored);

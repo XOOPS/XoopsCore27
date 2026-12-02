@@ -627,6 +627,53 @@ if (!function_exists('xoops_rebuildQueryString')) {
     }
 }
 
+if (!function_exists('xoops_cacheIdSecret')) {
+    /**
+     * The site's 'cacheid' secret, created or repaired as needed.
+     *
+     * Xmf\Random::generateKey() writes a sha512 hex digest, so any other stored
+     * value is a damaged key file (an interrupted write, a file cut off or
+     * edited). An intact key is read without a lock. A missing or damaged one
+     * goes to Xmf\Key\FileStorage::replaceIfDamaged(), which checks it again
+     * under a lock and replaces it once: concurrent first requests keep the one
+     * replacement instead of each writing their own. Where the file system has
+     * no locks, the last of them to write wins. The secret is the key stored
+     * then, which another request may have written. A damaged key file that
+     * cannot be written (a read-only file) keeps its access mode and is not
+     * replaced: group content is not cached until it is repaired or removed.
+     *
+     * The storage writes the key with file_put_contents() and reads it with an
+     * include: a missing, unreadable or unwritable key file raises native
+     * warnings that carry the absolute xoops_data path. Those are swallowed;
+     * the caller reports the empty result without the path. The storage's own
+     * warnings name the key and not the path, and are passed on.
+     *
+     * @param \Xmf\Key\FileStorage|null $storage key storage; null for the site's own
+     *
+     * @return string the 128 hex character secret; '' when no usable key can be read or stored
+     */
+    function xoops_cacheIdSecret(?\Xmf\Key\FileStorage $storage = null): string
+    {
+        $isKey = static fn (mixed $key): bool => is_string($key) && 1 === preg_match('/^[0-9a-f]{128}\z/', $key);
+        $secret = false;
+        set_error_handler(static fn (): bool => true, E_WARNING | E_NOTICE);
+        try {
+            $storage ??= new \Xmf\Key\FileStorage();
+            $secret = $storage->fetch('cacheid');
+            if (!$isKey($secret)) {
+                $storage->replaceIfDamaged('cacheid', \Xmf\Random::generateKey(), $isKey);
+                $secret = $storage->fetch('cacheid');
+            }
+        } catch (\Throwable) {
+            $secret = false;
+        } finally {
+            restore_error_handler();
+        }
+
+        return is_string($secret) && $isKey($secret) ? $secret : '';
+    }
+}
+
 if (!function_exists('xoops_groupCacheKey')) {
     /**
      * Cache-id segment for a set of group ids.
@@ -641,9 +688,8 @@ if (!function_exists('xoops_groupCacheKey')) {
      * caller must then neither read nor write group content from the cache. A
      * per-request substitute key would leave a never-read cache file behind on
      * every request for as long as key storage stays broken, and a guessable
-     * segment is never produced. The one-time repair of a malformed key file is
-     * not atomic, so two first requests repairing at once can hold different
-     * secrets for that request: one more cache miss, nothing guessable.
+     * segment is never produced. The key is read once per request, through
+     * xoops_cacheIdSecret().
      *
      * @param int[] $groups group ids, in any order
      *
@@ -653,37 +699,9 @@ if (!function_exists('xoops_groupCacheKey')) {
     {
         static $secret = null;
         if (null === $secret) {
-            // Xmf\Random::generateKey() is a sha512 hex digest. Anything else is a
-            // broken key file: an include of the empty file a concurrent first
-            // request is still writing returns 1, which getSigning() casts to '1',
-            // and an interrupted write leaves a file KeyFactory never replaces.
-            // One kill-and-rebuild repairs the latter instead of warning forever.
-            $secret = '';
-            // The storage reads the key with a bare include and writes it with
-            // file_put_contents(): a missing, unreadable or unwritable key file
-            // raises native warnings that carry the absolute xoops_data path.
-            // Swallow those; the one warning below names the cause without it.
-            set_error_handler(static fn (): bool => true, E_WARNING | E_NOTICE);
-            try {
-                $key = \Xmf\Jwt\KeyFactory::build('cacheid');
-                try {
-                    $secret = (string) $key->getSigning();
-                } catch (\Throwable $e) {
-                    $secret = ''; // a syntactically broken key file throws on include
-                }
-                if (!preg_match('/^[0-9a-f]{128}\z/', $secret)) {
-                    $key->kill();
-                    $key->create();
-                    $secret = (string) $key->getSigning();
-                }
-            } catch (\Throwable $e) {
-                $secret = '';
-            } finally {
-                restore_error_handler();
-            }
-            if (!preg_match('/^[0-9a-f]{128}\z/', $secret)) {
+            $secret = xoops_cacheIdSecret();
+            if ('' === $secret) {
                 trigger_error('xoops_groupCacheKey(): no usable cacheid key in key storage; group content is not cached for this request', E_USER_WARNING);
-                $secret = '';
             }
         }
         if ('' === $secret) {

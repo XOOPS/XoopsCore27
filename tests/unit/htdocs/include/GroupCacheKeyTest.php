@@ -211,4 +211,34 @@ class GroupCacheKeyTest extends TestCase
 
         $this->assertSame('', xoops_cacheIdSecret($storage));
     }
+
+    #[Test]
+    public function theKeyAnotherRequestStoredIsTheSecret(): void
+    {
+        $this->storage();
+        $winner = \Xmf\Random::generateKey();
+        $storage = new class ($this->keyDir, 'unit', $winner) extends \Xmf\Key\FileStorage {
+            private bool $replaced = false;
+
+            public function __construct($storagePath, $systemSecret, private readonly string $winner)
+            {
+                parent::__construct($storagePath, $systemSecret);
+            }
+
+            public function fetch($name)
+            {
+                return $this->replaced ? $this->winner : false;
+            }
+
+            public function replaceIfDamaged($name, $data, ?callable $isIntact = null)
+            {
+                // Another request stored its key while this one waited for the lock.
+                $this->replaced = true;
+
+                return false;
+            }
+        };
+
+        $this->assertSame($winner, xoops_cacheIdSecret($storage));
+    }
 }

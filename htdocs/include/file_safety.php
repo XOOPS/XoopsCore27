@@ -637,7 +637,10 @@ if (!function_exists('xoops_cacheIdSecret')) {
      * goes to Xmf\Key\FileStorage::replaceIfDamaged(), which checks it again
      * under a lock and replaces it once: concurrent first requests keep the one
      * replacement instead of each writing their own. Where the file system has
-     * no locks, the last of them to write wins.
+     * no locks, the last of them to write wins. The secret is the key stored
+     * then, which another request may have written. A damaged key file that
+     * cannot be written (a read-only file) keeps its access mode and is not
+     * replaced: group content is not cached until it is repaired or removed.
      *
      * The storage writes the key with file_put_contents() and reads it with an
      * include: a missing, unreadable or unwritable key file raises native
@@ -652,6 +655,7 @@ if (!function_exists('xoops_cacheIdSecret')) {
     function xoops_cacheIdSecret(?\Xmf\Key\FileStorage $storage = null): string
     {
         $isKey = static fn (mixed $key): bool => is_string($key) && 1 === preg_match('/^[0-9a-f]{128}\z/', $key);
+        $secret = false;
         set_error_handler(static fn (): bool => true, E_WARNING | E_NOTICE);
         try {
             $storage ??= new \Xmf\Key\FileStorage();

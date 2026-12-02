@@ -670,7 +670,7 @@ if (!function_exists('xoops_cacheIdSecret')) {
             restore_error_handler();
         }
 
-        return $isKey($secret) ? $secret : '';
+        return is_string($secret) && $isKey($secret) ? $secret : '';
     }
 }
 

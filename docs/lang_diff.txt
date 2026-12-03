@@ -22,6 +22,10 @@ Below are language differences from one version to the next.
 - added define('TOGGLE_NAVIGATION', 'Toggle navigation');
 /upgrade/language/english/upgrade.php
 - added define('_TOGGLE_NAVIGATION', 'Toggle navigation');
+/htdocs/language/english/banners.php
+- added define('_BANNERS_LOGOUT_CONFIRM', 'Log out of the banner client area?');
+- added define('_BANNERS_LOGGED_OUT', 'You have logged out of the banner client area.');
+- added define('_BANNERS_SEND_STATS_CONFIRM', 'Send the statistics for banner %d to your account email address?');
 
 ================================
 2026/11: Version 2.7.5-Beta2

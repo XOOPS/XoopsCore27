@@ -21,7 +21,7 @@ declare(strict_types=1);
 // workers never include this fixture. Only a docroot InstalledSite generated
 // is accepted: one of the known harness stems plus 16 random hex digits.
 $root = (string) getenv('XOOPS_HTTP_SITE_ROOT');
-if (!preg_match('~/(?:twofactor|auth)_http_[a-f0-9]{16}/htdocs$~', str_replace('\\', '/', $root))) {
+if (!preg_match('~/(?:twofactor|auth|banners)_http_[a-f0-9]{16}/htdocs$~', str_replace('\\', '/', $root))) {
     throw new RuntimeException('Invalid disposable docroot');
 }
 $xoopsOption['nocommon'] = true;

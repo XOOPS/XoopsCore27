@@ -85,10 +85,10 @@ final class LoginPathSplitTest extends TestCase
             "\$user->setVar('last_login', time());",
             '->insertUser($user)',
             "triggerEvent('core.behavior.user.login', \$user)",
-            'XoopsUserUtility::rememberKey()',
-            "'pfp' => XoopsUserUtility::rememberFingerprint(\$user, \$rememberKey->getSigning())",
+            'XoopsUserUtility::retirePresentedRemember(',
+            'XoopsUserUtility::issueRememberCookie($user, $factorGeneration, ',
             '->doLoginMaintenance(',
-            'redirect_header($url, 1, sprintf(_US_LOGGINGU',
+            "redirect_header(\$url, '' === \$rememberNotice ? 1 : 5, sprintf(_US_LOGGINGU",
         ];
         $last = -1;
         foreach ($order as $needle) {
@@ -98,7 +98,7 @@ final class LoginPathSplitTest extends TestCase
             $last = $pos;
         }
         // remember-me is issued only on request; the parameter replaces the POST read
-        self::assertStringContainsString('if ($remember && !$factorEnrolled) {', $body);
+        self::assertStringContainsString('$issued = $retired && $remember && !$factorEnrolled', $body);
         self::assertStringNotContainsString("getString('rememberme'", $body);
         $session = $this->functionBody('xoops_login_set_session');
         self::assertStringContainsString('regenerate_id(true)', $session);

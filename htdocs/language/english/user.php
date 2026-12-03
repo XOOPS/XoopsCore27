@@ -139,3 +139,9 @@ define('_US_SURETOLOGOUT', 'Are you sure you want to log out?');
 // 2.7.5
 define('_US_PWDBADCHAR', 'The password contains a character that cannot be used.');
 define('_US_PWDTOOLONG', 'Password exceeds maximum length.');
+define('_US_FORGETDEVICES', 'Forget remembered devices');
+define('_US_FORGETDEVICES_CONFIRM', 'Stop every device that remembers this account from signing in automatically? Each one will ask for your password next time. Sessions already open on other devices stay open until they end; change your password to end them as well.');
+define('_US_FORGETDEVICES_DONE', 'Your remembered devices have been forgotten. Each one will ask for your password next time.');
+define('_US_FORGETDEVICES_FAILED', 'Your remembered devices could not be forgotten. Please try again later.');
+define('_US_REMEMBER_NOT_CLEARED', 'A remembered sign-in on this device could not be cleared on the server. Use "Forget remembered devices" in your account settings.');
+define('_US_LOGOUT_UNCONFIRMED', 'This device is logged out, but the site could not confirm that its remembered sign-in was cancelled. If you think the cookie was copied, use "Forget remembered devices" or change your password.');

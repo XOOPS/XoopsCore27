@@ -98,10 +98,15 @@ function xoops_logout_perform(): never
     // capture the account before the session is cleared
     $uid = is_object($GLOBALS['xoopsUser'] ?? null) ? (int) $GLOBALS['xoopsUser']->getVar('uid') : 0;
 
+    // The remember-me cookie this browser presents is retired on the server
+    // too, so a copy of it stops working. This device is logged out either
+    // way; when the server could not confirm it, the visitor is told.
+    xoops_load('XoopsUserUtility');
+    $retired = XoopsUserUtility::retirePresentedRemember($uid, xoops_getHandler('member'));
+
     // Regenerate a new session id and destroy old session
     $GLOBALS['sess_handler']->regenerate_id(true);
     $_SESSION = [];
-    xoops_load('XoopsUserUtility');
     XoopsUserUtility::clearRememberCookie();
     // clear entry from online users table
     if ($uid > 0) {
@@ -110,6 +115,9 @@ function xoops_logout_perform(): never
         $online_handler->destroy($uid);
     }
     XoopsPreload::getInstance()->triggerEvent('core.behavior.user.logout');
-    redirect_header(XOOPS_URL . '/', 1, _US_LOGGEDOUT . '<br>' . _US_THANKYOUFORVISIT);
+    $message = $retired ? _US_THANKYOUFORVISIT : (defined('_US_LOGOUT_UNCONFIRMED')
+        ? constant('_US_LOGOUT_UNCONFIRMED')
+        : 'This device is logged out, but the site could not confirm that its remembered sign-in was cancelled. If you think the cookie was copied, use "Forget remembered devices" or change your password.');
+    redirect_header(XOOPS_URL . '/', $retired ? 1 : 5, _US_LOGGEDOUT . '<br>' . $message);
     exit();
 }

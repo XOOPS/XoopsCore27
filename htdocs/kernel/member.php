@@ -32,6 +32,9 @@ require_once __DIR__ . '/user2fa.php';
  */
 class XoopsMemberHandler
 {
+    /** Token scope of the remembered-device credentials ("remember me" cookies). */
+    public const REMEMBER_SCOPE = 'rememberme';
+
     // Security constants
     private const BIDI_CONTROL_REGEX = '/[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
     private const SENSITIVE_PARAMS = [
@@ -115,6 +118,39 @@ class XoopsMemberHandler
     protected static function tokenHandlerFor(XoopsDatabase $db): ?XoopsTokenHandler
     {
         return $db instanceof XoopsMySQLDatabase ? new XoopsTokenHandler($db) : null;
+    }
+
+    /**
+     * The token store of this handler's connection, for account credentials
+     * such as remembered devices.
+     *
+     * @return XoopsTokenHandler|null null when the connection is not the MySQL one
+     */
+    public function getTokenHandler(): ?XoopsTokenHandler
+    {
+        return $this->tokenHandler;
+    }
+
+    /**
+     * Stop every remembered device of an account from signing in automatically.
+     *
+     * Each remember-me cookie is a token row; this marks every live one used.
+     * Sessions those cookies already opened are not ended: they keep their
+     * normal lifetime.
+     *
+     * @param int $uid the account
+     * @return bool true when the store was updated (also when no row was live), false when it could not be
+     */
+    public function forgetRememberedDevices(int $uid): bool
+    {
+        if ($uid < 1 || null === $this->tokenHandler) {
+            return false;
+        }
+        try {
+            return $this->tokenHandler->revokeByScope($uid, self::REMEMBER_SCOPE);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
@@ -316,7 +352,42 @@ class XoopsMemberHandler
      */
     public function insertUser(XoopsUser $user, $force = false)
     {
+        // A change of level (activation, deactivation, either admin form,
+        // Protector) forgets the account's remembered devices: a cookie issued
+        // before the account was deactivated must not work again once it is
+        // reactivated. They are forgotten before the save, so a reactivated
+        // account never becomes eligible while its old devices are still live;
+        // should the save then fail, the devices are forgotten all the same.
+        if (!$user->isNew() && !empty($user->vars['level']['changed'])) {
+            $this->forgetDevicesForLevelChange([(int) $user->getVar('uid')]);
+        }
+
         return $this->userHandler->insert($user, $force);
+    }
+
+    /**
+     * Forget the remembered devices of accounts whose level is being changed.
+     *
+     * A failure is reported, never thrown at the caller: the level change
+     * goes ahead, and the old cookies stay until they expire or the owner
+     * forgets them.
+     *
+     * @param int[] $uids the accounts
+     * @return void
+     */
+    private function forgetDevicesForLevelChange(array $uids): void
+    {
+        if (null === $this->tokenHandler) {
+            return;
+        }
+        foreach ($uids as $uid) {
+            if (!$this->forgetRememberedDevices($uid)) {
+                try {
+                    trigger_error('Could not forget the remembered devices of account ' . $uid . ' after a change of its level', E_USER_WARNING);
+                } catch (\Throwable $e) {
+                }
+            }
+        }
     }
 
     /**
@@ -641,6 +712,25 @@ class XoopsMemberHandler
      */
     public function updateUsersByField($fieldName, $fieldValue, $criteria = null)
     {
+        // A bulk change of level forgets the remembered devices of every account
+        // whose level it changes, as insertUser() does, before the update.
+        if ('level' === $fieldName && null !== $this->tokenHandler) {
+            $changing = new CriteriaCompo(new Criteria('level', (string) $fieldValue, '<>'));
+            if ($criteria instanceof CriteriaElement) {
+                $changing->add($criteria);
+            }
+            try {
+                $uids = array_map('intval', array_keys($this->userHandler->getAll($changing, ['uid'], false, true)));
+            } catch (\Throwable $e) {
+                $uids = [];
+                try {
+                    trigger_error('Could not list the accounts whose remembered devices a change of level should forget', E_USER_WARNING);
+                } catch (\Throwable $e) {
+                }
+            }
+            $this->forgetDevicesForLevelChange($uids);
+        }
+
         return $this->userHandler->updateAll($fieldName, $fieldValue, $criteria);
     }
 
@@ -659,7 +749,8 @@ class XoopsMemberHandler
         // Clear activation key to make the activation link one-time-use
         $user->setVar('actkey', '');
 
-        return $this->userHandler->insert($user, true);
+        // Through insertUser(), which forgets the remembered devices on a change of level.
+        return $this->insertUser($user, true);
     }
 
     /**

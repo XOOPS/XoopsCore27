@@ -165,9 +165,14 @@ final class SessionRestoreActiveCheckTest extends TestCase
         // Issued at login only, from the authenticated object, which already
         // carries a rehashed password when loginUser() rehashed it. The restore
         // never renews it (SessionFactorBindingTest).
+        // The token is built by XoopsUserUtility::issueRememberCookie(), called once, from the login path.
         $login = file_get_contents(dirname($this->filePath) . '/loginsession.php');
         self::assertNotFalse($login);
-        self::assertStringContainsString("'pfp' => XoopsUserUtility::rememberFingerprint(\$user, ", $login);
-        self::assertSame(1, substr_count($login, 'TokenFactory::build('));
+        self::assertSame(1, substr_count($login, 'XoopsUserUtility::issueRememberCookie('));
+        self::assertSame(0, substr_count($login, 'TokenFactory::build('));
+        $utility = file_get_contents(dirname($this->filePath, 2) . '/class/userutility.php');
+        self::assertNotFalse($utility);
+        self::assertStringContainsString("'pfp'  => self::rememberFingerprint(\$user, \$key->getSigning())", $utility);
+        self::assertSame(1, substr_count($utility, '= \Xmf\Jwt\TokenFactory::build('));
     }
 }

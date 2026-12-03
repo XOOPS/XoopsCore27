@@ -418,18 +418,69 @@ class XoopsSessionHandlerTest extends KernelTestCase
 
     public function testGcReturnsAffectedRowsOnSuccess(): void
     {
-        $this->db->expects($this->once())
+        $sql = [];
+        $this->db->expects($this->exactly(2))
             ->method('exec')
-            ->willReturnCallback(function (string $sql) {
-                $this->assertStringContainsString('DELETE', $sql);
-                $this->assertStringContainsString('xoops_session', $sql);
-                $this->assertStringContainsString('sess_updated', $sql);
+            ->willReturnCallback(function (string $statement) use (&$sql) {
+                $sql[] = $statement;
                 return true;
             });
-        $this->db->method('getAffectedRows')->willReturn(5);
+        // affected rows of the last statement: 5 sessions, then 2 remember rows
+        $this->db->method('getAffectedRows')->willReturnCallback(static function () use (&$sql): int {
+            return 1 === count($sql) ? 5 : 2;
+        });
 
         $result = $this->handler->gc(3600);
-        $this->assertSame(5, $result);
+        $this->assertSame(5, $result, 'the sessions deleted, counted before the token purge');
+        $this->assertStringContainsString('DELETE', $sql[0]);
+        $this->assertStringContainsString('xoops_session', $sql[0]);
+        $this->assertStringContainsString('sess_updated', $sql[0]);
+    }
+
+    // =========================================================================
+    // gc() -- also deletes a bounded batch of expired remember-me rows
+    // =========================================================================
+
+    public function testGcPurgesExpiredRememberRowsInABoundedBatch(): void
+    {
+        $sql = [];
+        $this->db->method('exec')->willReturnCallback(function (string $statement) use (&$sql) {
+            $sql[] = $statement;
+            return true;
+        });
+        $this->db->method('quote')->willReturnCallback(static fn (string $value): string => "'" . $value . "'");
+        $this->db->method('getAffectedRows')->willReturn(0);
+
+        $before = time();
+        $this->handler->gc(1440);
+
+        $this->assertCount(2, $sql);
+        $this->assertMatchesRegularExpression("/^DELETE FROM `?xoops_tokens`? WHERE `?issued_at`? < (\\d+) AND `?scope`? = 'rememberme' LIMIT 500$/", $sql[1]);
+        preg_match('/< (\d+)/', $sql[1], $cutoff);
+        $this->assertGreaterThanOrEqual($before - \XoopsUserUtility::REMEMBER_LIFETIME, (int) $cutoff[1]);
+        $this->assertLessThanOrEqual(time() - \XoopsUserUtility::REMEMBER_LIFETIME, (int) $cutoff[1]);
+    }
+
+    public function testGcIgnoresAFailingRememberPurge(): void
+    {
+        $calls = 0;
+        $this->db->method('exec')->willReturnCallback(function () use (&$calls) {
+            if (2 === ++$calls) {
+                throw new \mysqli_sql_exception("Table 'xoops_tokens' doesn't exist");
+            }
+            return true;
+        });
+        $this->db->method('getAffectedRows')->willReturn(3);
+
+        $this->assertSame(3, $this->handler->gc(1440));
+        $this->assertSame(2, $calls);
+    }
+
+    public function testGcDoesNotPurgeWhenNoSessionsCouldBeDeleted(): void
+    {
+        $this->db->expects($this->once())->method('exec')->willReturn(false);
+
+        $this->assertFalse($this->handler->gc(1440));
     }
 
     // =========================================================================
@@ -992,10 +1043,9 @@ class XoopsSessionHandlerTest extends KernelTestCase
     public function testGcSqlContainsCorrectTable(): void
     {
         $sqlCaptured = null;
-        $this->db->expects($this->once())
-            ->method('exec')
+        $this->db->method('exec')
             ->willReturnCallback(function (string $sql) use (&$sqlCaptured) {
-                $sqlCaptured = $sql;
+                $sqlCaptured ??= $sql;   // the session delete; the token purge follows
                 return true;
             });
         $this->db->method('getAffectedRows')->willReturn(0);

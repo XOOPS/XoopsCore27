@@ -273,8 +273,8 @@ class Protector
         global $xoopsUser;
 
         if (is_object($xoopsUser)) {
-            /** @var XoopsMemberHandler */
-            $userHandler = xoops_getHandler('user');
+            /** @var XoopsMemberHandler $memberHandler */
+            $memberHandler = xoops_getHandler('member');
             $xoopsUser->setVar('level', 0);
             try {
                 $actkey = bin2hex(random_bytes(4));
@@ -283,7 +283,8 @@ class Protector
                 $actkey = ''; // empty key blocks activation (activate.php rejects empty actkey)
             }
             $xoopsUser->setVar('actkey', $actkey);
-            $userHandler->insert($xoopsUser);
+            // Through the member handler, which also forgets the account's remembered devices.
+            $memberHandler->insertUser($xoopsUser);
         }
         $this->purgeNoExit();
     }

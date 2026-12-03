@@ -71,6 +71,13 @@ jobs:
           XOOPS_2FA_TEST_USER: root
           XOOPS_2FA_TEST_PASSWORD: integration-only
         run: php tests/integration/auth/run.php
+      - name: Run installed-site remembered-device flows
+        env:
+          XOOPS_2FA_TEST_DATABASE: xoops_twofactor_test
+          XOOPS_2FA_TEST_HOST: 127.0.0.1
+          XOOPS_2FA_TEST_USER: root
+          XOOPS_2FA_TEST_PASSWORD: integration-only
+        run: php tests/integration/auth/devices.php
       - name: Run installed-site banner client flows
         env:
           XOOPS_2FA_TEST_DATABASE: xoops_twofactor_test

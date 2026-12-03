@@ -238,40 +238,31 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     $xoopsPreload = XoopsPreload::getInstance();
     $xoopsPreload->triggerEvent('core.behavior.user.login', $user);
     // Set cookie for rememberme
+    $rememberNotice = '';
     if (!empty($GLOBALS['xoopsConfig']['usercookie'])) {
+        // A remember-me cookie this browser presents for this account is
+        // retired first, ticked or not, so a sign-in replaces it instead of
+        // leaving it live beside the new one. When that cannot be confirmed
+        // no new cookie is issued, the old one is removed here, and the
+        // visitor is told; the password sign-in itself stands.
         // The fingerprint of the stored hash lets a later password change
-        // revoke this token; $user already carries a rehashed password when
-        // loginUser() rehashed it. One snapshot of the key serves both the
-        // fingerprint and the signature, and without a key nothing is issued.
-        // The key is read only on request: reading it creates the key file.
-        // rememberKey() explains a null result itself with a warning.
-        // An enrolled account never receives a cookie in this phase, whatever
-        // the policy; a cookie for any other account carries the row's
-        // generation so a later enrolment or reset revokes it.
+        // revoke a token; $user already carries a rehashed password when
+        // loginUser() rehashed it. The key is read only on request: reading
+        // it creates the key file. An enrolled account never receives a
+        // cookie in this phase, whatever the policy; a cookie for any other
+        // account carries the row's generation so a later enrolment or reset
+        // revokes it.
         xoops_load('XoopsUserUtility');
-        $rememberKey = null;
-        if ($remember && !$factorEnrolled) {
-            $rememberKey = XoopsUserUtility::rememberKey();
-        }
-        if (null !== $rememberKey) {
-            $claims = [
-                'uid' => $_SESSION['xoopsUserId'],
-                'pfp' => XoopsUserUtility::rememberFingerprint($user, $rememberKey->getSigning()),
-                'fgen' => $factorGeneration,
-            ];
-            $rememberTime = 60 * 60 * 24 * 30;
-            $token = \Xmf\Jwt\TokenFactory::build($rememberKey, $claims, $rememberTime);
-            xoops_setcookie(
-                $GLOBALS['xoopsConfig']['usercookie'],
-                $token,
-                time() + $rememberTime,
-                '/',
-                XOOPS_COOKIE_DOMAIN,
-                XOOPS_PROT === 'https://',
-                true,
-            );
-        } else {
+        $retired = XoopsUserUtility::retirePresentedRemember((int) $user->getVar('uid'), $member_handler);
+        $issued = $retired && $remember && !$factorEnrolled
+            && XoopsUserUtility::issueRememberCookie($user, $factorGeneration, $member_handler);
+        if (!$issued) {
             XoopsUserUtility::clearRememberCookie();
+        }
+        if (!$retired) {
+            $rememberNotice = '<br>' . (defined('_US_REMEMBER_NOT_CLEARED')
+                ? constant('_US_REMEMBER_NOT_CLEARED')
+                : 'A remembered sign-in on this device could not be cleared on the server. Use "Forget remembered devices" in your account settings.');
         }
     }
 
@@ -287,7 +278,7 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     $notification_handler = xoops_getHandler('notification');
     $notification_handler->doLoginMaintenance($user->getVar('uid'));
 
-    redirect_header($url, 1, sprintf(_US_LOGGINGU, $user->getVar('uname')), false);
+    redirect_header($url, '' === $rememberNotice ? 1 : 5, sprintf(_US_LOGGINGU, $user->getVar('uname')) . $rememberNotice, false);
     exit();
 }
 
@@ -350,13 +341,14 @@ function xoops_login_seed_session(XoopsUser $user, string $factorGeneration, boo
  * factor: only an account with no row or a disabled one restores from a
  * cookie (an enrolled row, or one this code cannot check, refuses), and the
  * token's factor generation must be the row's, so a cookie issued before the
- * last factor change is refused. The session identifier must then change
+ * last factor change is refused. Then its device credential must be a live
+ * token row (XoopsTokenHandler::isLive()). The session identifier must then change
  * before the account is attached, so an identifier someone else chose (a
  * planted cookie, the SSL bridge's posted identifier) never becomes a signed-in
  * session, and the session starts empty, as a password sign-in does.
  *
  * The cookie is removed only when it is refused. When the check cannot be
- * made right now (no signing key, a failed factor lookup, a session
+ * made right now (no signing key, a failed factor or token lookup, a session
  * identifier that did not change) the visitor stays anonymous and the cookie
  * is kept for a later request. The cookie is never renewed here: it expires
  * 30 days after the password sign-in that issued it.
@@ -395,6 +387,20 @@ function xoops_login_restore_remembered(object $memberHandler): string
     }
     $generation = is_array($row) ? (string) $row['generation'] : '';
     if ((is_array($row) && XoopsUser2faHandler::ROW_DISABLED !== $row['state']) || !hash_equals($generation, $found['fgen'])) {
+        XoopsUserUtility::clearRememberCookie();
+
+        return 'rejected';
+    }
+    // The device credential must still be live: logout, "forget remembered
+    // devices", a newer sign-in in the same browser and a change of the
+    // account's level retire it. Checked without using it up, so the cookie
+    // keeps working until then; a store that cannot be read keeps it too.
+    $tokens = $memberHandler->getTokenHandler();
+    $live = null === $tokens ? null : $tokens->isLive((int) $user->getVar('uid'), XoopsMemberHandler::REMEMBER_SCOPE, $found['rt']);
+    if (null === $live) {
+        return 'unavailable';
+    }
+    if (false === $live) {
         XoopsUserUtility::clearRememberCookie();
 
         return 'rejected';

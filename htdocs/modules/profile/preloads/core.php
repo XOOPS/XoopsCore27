@@ -64,7 +64,8 @@ class ProfileCorePreload extends XoopsPreloadItem
         // process it.
         $logoutPost = 'logout' === $op
             && 'POST' === strtoupper(Request::getString('REQUEST_METHOD', 'GET', 'SERVER'));
-        if (!$logoutPost && !in_array($op, ['login', '2fa', '2fa_setup', '2fa_manage'], true) && $from !== 'profile') {
+        // "Forget remembered devices" posts its confirmation to core user.php as well.
+        if (!$logoutPost && !in_array($op, ['login', '2fa', '2fa_setup', '2fa_manage', 'forgetall'], true) && $from !== 'profile') {
             header('location: ./modules/profile/user.php' . self::filteredQueryString());
             exit();
         }

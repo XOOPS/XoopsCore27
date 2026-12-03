@@ -33,6 +33,9 @@ class XoopsUserUtility
      */
     private const QUIET_KEY_ERRORS = E_WARNING | E_NOTICE | E_USER_WARNING | E_USER_NOTICE;
 
+    /** Seconds a remember-me cookie, its token row and its signed expiry last from the password sign-in. */
+    public const REMEMBER_LIFETIME = 60 * 60 * 24 * 30;
+
     /**
      * One snapshot of the remember-me signing key, shared by the token's
      * fingerprint claim and its signature.
@@ -401,19 +404,21 @@ class XoopsUserUtility
      * fingerprint matching the account's current password hash, and the
      * account must exist and be active. A token issued before a password
      * change, for a deactivated account, or with a malformed claim is refused.
-     * Its factor generation is returned for the caller's factor check; a
-     * token issued before that claim existed carries ''.
+     * It must also carry its device credential (rt), the raw value of its
+     * token row: a token issued before 2.7.5 has none and is refused once.
+     * Whether that row is still live is the caller's check. The factor
+     * generation is returned for the caller's factor check.
      *
      * @param mixed                          $token         raw cookie value
      * @param XoopsMemberHandler             $memberHandler loads the claimed account with lookupUser(), or
      *                                                      with getUser() on a handler without it
      * @param \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored storage of the key to verify with,
      *                                                      or the key itself (as before 2.7.5); null for the site's own
-     * @return array{user: XoopsUser, fgen: string}|false|null the account and its
-     *         token's factor generation; false when the cookie is refused and
-     *         should be removed; null when no signing key is available or the
-     *         account cannot be read right now, so the cookie is kept for a
-     *         later request
+     * @return array{user: XoopsUser, fgen: string, rt: string}|false|null the
+     *         account, its token's factor generation and device credential;
+     *         false when the cookie is refused and should be removed; null
+     *         when no signing key is available or the account cannot be read
+     *         right now, so the cookie is kept for a later request
      */
     public static function rememberedUser(mixed $token, object $memberHandler, \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored = null): array|false|null
     {
@@ -428,6 +433,7 @@ class XoopsUserUtility
         if (false === $claims
             || !isset($claims->uid, $claims->exp, $claims->pfp)
             || !is_int($claims->uid) || $claims->uid < 1 || !is_int($claims->exp) || !is_string($claims->pfp)
+            || false === ($rt = self::rememberCredential($claims))
         ) {
             return false;
         }
@@ -454,7 +460,138 @@ class XoopsUserUtility
             return false;
         }
 
-        return ['user' => $user, 'fgen' => $fgen];
+        return ['user' => $user, 'fgen' => $fgen, 'rt' => $rt];
+    }
+
+    /**
+     * The device credential a token's claims carry: the raw value of its row,
+     * 43 base64url characters as XoopsTokenHandler::create() generates them.
+     *
+     * @param object $claims verified claims
+     * @return string|false the credential, or false when it is missing or malformed
+     */
+    private static function rememberCredential(object $claims): string|false
+    {
+        $rt = $claims->rt ?? null;
+
+        return is_string($rt) && 1 === preg_match('/^[A-Za-z0-9_-]{43}$/D', $rt) ? $rt : false;
+    }
+
+    /**
+     * Issue a remember-me cookie for an account that has just signed in with its password.
+     *
+     * One deadline is computed and written three times: into the token row,
+     * as the signed token's exp, and as the cookie's expiry, so the three
+     * cannot disagree. The token carries the row's raw value (rt); logout
+     * and "forget remembered devices" retire the row, and a restore requires
+     * it to be live. When the row is stored but the cookie cannot be signed
+     * or sent, the row is retired again: an unsent credential must not stay
+     * usable.
+     *
+     * rememberKey() explains a missing key itself with a warning.
+     *
+     * @param XoopsUser          $user             the account
+     * @param string             $factorGeneration its factor row's generation ('' when none)
+     * @param XoopsMemberHandler $memberHandler    provides the token store
+     * @param \Xmf\Key\StorageInterface|null $storage storage of the key to sign with; null for the site's own
+     * @return bool whether the cookie was sent
+     */
+    public static function issueRememberCookie(XoopsUser $user, string $factorGeneration, object $memberHandler, ?\Xmf\Key\StorageInterface $storage = null): bool
+    {
+        $name = self::rememberCookieName();
+        $tokens = $memberHandler->getTokenHandler();
+        if ('' === $name || null === $tokens) {
+            return false;
+        }
+        $key = self::rememberKey($storage);
+        if (null === $key) {
+            return false;
+        }
+        $uid = (int) $user->getVar('uid');
+        $deadline = time() + self::REMEMBER_LIFETIME;
+        try {
+            $rt = $tokens->create($uid, XoopsMemberHandler::REMEMBER_SCOPE, null, false, null, $deadline);
+        } catch (\Throwable $e) {
+            $rt = false;
+        }
+        if (false === $rt) {
+            return false;
+        }
+        try {
+            $claims = [
+                'uid'  => $uid,
+                'pfp'  => self::rememberFingerprint($user, $key->getSigning()),
+                'fgen' => $factorGeneration,
+                'rt'   => $rt,
+                'exp'  => $deadline,
+            ];
+            // Offset 0: the library keeps the exp given here instead of computing its own.
+            $token = \Xmf\Jwt\TokenFactory::build($key, $claims, 0);
+            $sent = is_string($token) && '' !== $token
+                && xoops_setcookie($name, $token, $deadline, '/', XOOPS_COOKIE_DOMAIN, XOOPS_PROT === 'https://', true);
+        } catch (\Throwable $e) {
+            $sent = false;
+        }
+        if (!$sent) {
+            try {
+                $tokens->verify($uid, XoopsMemberHandler::REMEMBER_SCOPE, $rt);
+            } catch (\Throwable $e) {
+                // Best effort: the row expires at the deadline either way.
+            }
+        }
+
+        return $sent;
+    }
+
+    /**
+     * Retire the remember-me credential this browser presents, when it is the account's own.
+     *
+     * Called before a password sign-in issues a new cookie (or none) and by
+     * logout, so the cookie this browser held stops working everywhere, also
+     * where a copy of it was taken. A cookie of another account, an unsigned
+     * or expired one, or one without a credential is not this account's
+     * live credential: nothing is retired and that is no failure. A retired
+     * row and a row that was no longer live are both success.
+     *
+     * Failure means the server could not confirm the retirement: the signing
+     * key could not be read (a live row may exist once it returns) or the
+     * token store could not be written. The caller still clears the cookie
+     * locally and tells the visitor.
+     *
+     * @param int                            $uid           the account signing in or out (0 for none)
+     * @param XoopsMemberHandler             $memberHandler provides the token store
+     * @param \Xmf\Key\StorageInterface|null $storage       storage of the key to verify with; null for the site's own
+     * @return bool true when nothing this account presented is left live, false when that is unconfirmed
+     */
+    public static function retirePresentedRemember(int $uid, object $memberHandler, ?\Xmf\Key\StorageInterface $storage = null): bool
+    {
+        $name = self::rememberCookieName();
+        if ('' === $name || $uid < 1) {
+            return true;
+        }
+        $token = \Xmf\Request::getString($name, '', 'COOKIE');
+        if ('' === $token) {
+            return true;
+        }
+        $key = self::rememberKey($storage);
+        if (null === $key) {
+            return false;
+        }
+        $claims = self::readRememberClaims($key, $token);
+        if (false === $claims || ($claims->uid ?? null) !== $uid || false === ($rt = self::rememberCredential($claims))) {
+            return true;
+        }
+        $tokens = $memberHandler->getTokenHandler();
+        if (null === $tokens) {
+            return false;
+        }
+        try {
+            $tokens->verify($uid, XoopsMemberHandler::REMEMBER_SCOPE, $rt, true);
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

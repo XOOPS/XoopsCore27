@@ -185,17 +185,29 @@ try {
     authQuiet($site, 'Replacement');
     echo "PASS: a new sign-in in the same browser retires the cookie it presented\n";
 
-    // An account switch never retires another account's credential.
-    $shared = [];
-    authSignIn($site, $shared, true);
-    $adminCookie = $shared[$cookieName];
-    devicesNewVisit($shared);
-    $response = authSignIn($site, $shared, true, '/user.php', 'devuser', 'dev-password-only');
-    authCheck(authUid($site, $shared) === 2, 'The second account did not sign in: ' . $response['headers']);
-    authCheck(devicesRestoresAs($site, $cookieName, $adminCookie) === 1, 'Signing in as another account retired the first account\'s cookie');
-    $userCookie = $shared[$cookieName];
+    // An account switch retires the cookie the browser presented, whichever account it names: the browser
+    // loses it to the new sign-in. Only that one row: the first account's other devices stay remembered.
+    $elsewhere = [];
+    authSignIn($site, $elsewhere, true);
+    $adminCookie = $elsewhere[$cookieName];
+    $userCookie = '';
+    foreach ([[true, 'with'], [false, 'without']] as [$remember, $label]) {
+        $shared = [];
+        authSignIn($site, $shared, true);
+        $presented = $shared[$cookieName];
+        devicesNewVisit($shared);
+        $response = authSignIn($site, $shared, $remember, '/user.php', 'devuser', 'dev-password-only');
+        authCheck(authUid($site, $shared) === 2, 'The second account did not sign in ' . $label . ' "remember me": ' . $response['headers']);
+        authCheck(devicesRestoresAs($site, $cookieName, $presented) === null, 'Signing in as another account ' . $label . ' "remember me" left the presented cookie live');
+        authCheck($remember === isset($shared[$cookieName]), 'Signing in as another account ' . $label . ' "remember me" got the wrong cookie: ' . $response['headers']);
+        if ($remember) {
+            $userCookie = $shared[$cookieName];
+        }
+    }
+    authCheck(devicesRestoresAs($site, $cookieName, $adminCookie) === 1, 'An account switch retired another device of the first account');
+    authCheck(devicesRestoresAs($site, $cookieName, $userCookie) === 2, 'The second account\'s new cookie does not sign in');
     authQuiet($site, 'Account switch');
-    echo "PASS: an account switch leaves the other account's cookie alone\n";
+    echo "PASS: an account switch retires the presented cookie only, with and without \"remember me\"\n";
 
     // Forget all: every remembered device of the account, from a signed-in client.
     $phone = [];

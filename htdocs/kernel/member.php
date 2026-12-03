@@ -356,8 +356,11 @@ class XoopsMemberHandler
         // Protector) forgets the account's remembered devices: a cookie issued
         // before the account was deactivated must not work again once it is
         // reactivated. They are forgotten before the save, so a reactivated
-        // account never becomes eligible while its old devices are still live;
-        // should the save then fail, the devices are forgotten all the same.
+        // account does not become eligible while the devices this forget saw
+        // are still live; should the save then fail, they are forgotten all
+        // the same. A password sign-in already past its level check when the
+        // forget runs can still store a device after it: an inactive account
+        // cannot restore, and the next change of level forgets that device.
         if (!$user->isNew() && !empty($user->vars['level']['changed'])) {
             $this->forgetDevicesForLevelChange([(int) $user->getVar('uid')]);
         }

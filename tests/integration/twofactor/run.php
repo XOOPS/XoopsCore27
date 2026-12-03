@@ -245,6 +245,23 @@ try {
     check(!array_filter($challenge['cookies'], static fn (array $cookie): bool => $cookie[1] !== null), 'Enrolled login never receives remember cookie');
     echo "PASS: real pending session and separate challenge/completion request\n";
 
+    // A challenge removes the cookie this browser presents, so it retires that cookie's row
+    // first, whichever account it names; a completion reports one it could not retire.
+    $tokens = new XoopsTokenHandler($db);
+    $presented = (string) $tokens->create(99, 'rememberme', 3600, false);
+    $begun = $request(['request' => 'begin', 'uid' => 20, 'cookie' => ['uid' => 99, 'rt' => $presented]]);
+    check(($begun['session']['xoops2faPending']['retired'] ?? null) === true, 'The challenge did not confirm retiring the presented cookie');
+    check($tokens->isLive(99, 'rememberme', $presented) === false, 'The challenge left the presented cookie of another account live');
+    $enrol(22);
+    $begun = $request(['request' => 'begin', 'uid' => 22]);
+    $pending = $begun['session'];
+    $pending['xoops2faPending']['retired'] = false;
+    $completed = $request(['request' => 'challenge', 'uid' => 22, 'seed' => $pending,
+        'method' => 'POST', 'post' => ['xoops_2fa' => '1', 'csrf' => 'valid', 'code' => XoopsTotp::codeAt($secret, XoopsTotp::stepAt(time()))]]);
+    check(($completed['session']['xoopsUserId'] ?? null) === 22, 'The completion did not sign in: ' . json_encode($completed));
+    check(str_contains((string) ($completed['message'] ?? ''), 'could not be cleared'), 'The completion did not report the cookie the challenge could not retire: ' . json_encode($completed['message'] ?? null));
+    echo "PASS: a challenge retires the presented cookie, and its completion reports one it could not\n";
+
     $stale = $account['generation'];
     check($handler->acceptRecovery(20, $account['codes'][0], $stale), 'Consume before reset');
     check(is_string($handler->disable(20)), 'Reset after consume');

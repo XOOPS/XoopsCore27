@@ -331,7 +331,8 @@ if ('POST' === \Xmf\Request::getMethod() && \Xmf\Request::hasVar('xoops_2fa', 'P
     }
     if (false !== $xo2faAccepted) {
         unset($_SESSION['xoops2faPending']);
-        xoops_login_establish_session($xo2faUser, (bool) $xo2faPending['remember'], (string) $xo2faPending['redirect'], $xo2faAccepted);
+        // 'retired': whether the challenge confirmed it retired the cookie it removed (absent in a record from before 2.7.5)
+        xoops_login_establish_session($xo2faUser, (bool) $xo2faPending['remember'], (string) $xo2faPending['redirect'], $xo2faAccepted, false !== ($xo2faPending['retired'] ?? true));
     }
     if (is_array($xo2faFailure) && $xo2faFailure['locked']) {
         unset($_SESSION['xoops2faPending']);

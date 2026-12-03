@@ -44,12 +44,12 @@ final class LoginPathSplitTest extends TestCase
         self::assertStringContainsString('function xoops_login_posted_passwords(string $field): array', $this->sourceContent);
         self::assertStringContainsString('function xoops_login_authenticate(string $uname, string ...$passwords)', $this->sourceContent);
         self::assertStringContainsString('function xoops_login_begin_challenge(XoopsUser $user, string $state, string $generation, bool $remember, string $redirect, ?string $method = null): never', $this->sourceContent);
-        self::assertStringContainsString('function xoops_login_establish_session(XoopsUser $user, bool $remember, string $redirect, ?string $verifiedGeneration = null): never', $this->sourceContent);
+        self::assertStringContainsString('function xoops_login_establish_session(XoopsUser $user, bool $remember, string $redirect, ?string $verifiedGeneration = null, bool $presentedRetired = true): never', $this->sourceContent);
         // Side-effect free: no top-level statements that run on include. Each
         // declaration is removed with the brace walk below; what remains must
         // be the open tag, comments and the access guard only.
         $topLevel = $this->sourceContent;
-        foreach (['xoops_login_is_cross_site', 'xoops_login_posted_passwords', 'xoops_login_authenticate', 'xoops_login_begin_challenge', 'xoops_login_establish_session', 'xoops_login_set_session', 'xoops_login_seed_session', 'xoops_login_restore_remembered'] as $name) {
+        foreach (['xoops_login_is_cross_site', 'xoops_login_posted_passwords', 'xoops_login_authenticate', 'xoops_login_remember_not_cleared', 'xoops_login_begin_challenge', 'xoops_login_establish_session', 'xoops_login_set_session', 'xoops_login_seed_session', 'xoops_login_restore_remembered'] as $name) {
             $start = strpos($topLevel, 'function ' . $name . '(');
             self::assertNotFalse($start);
             $body = $this->functionBody($name);

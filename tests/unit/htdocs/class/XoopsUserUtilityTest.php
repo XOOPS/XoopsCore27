@@ -1351,6 +1351,43 @@ class XoopsUserUtilityTest extends TestCase
         $this->assertSame([], $tokens->calls);
     }
 
+    public function testASignInRetiresAnotherAccountsCookieUnderTheAccountItNames(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore();
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => 6]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertTrue($result);
+        // only the one row the cookie names, under the account it was signed for
+        $this->assertSame([['verify', 6, 'rememberme', self::RT, true]], $tokens->calls);
+    }
+
+    public function testASignInCannotConfirmAnotherAccountsCookieWhenTheTokenStoreFails(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore(new \RuntimeException('Token consumption failed'));
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => 6]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertFalse($result);
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function uidClaimsNamingNoAccount(): array
+    {
+        return ['a string' => ['6'], 'zero' => [0], 'negative' => [-6], 'null' => [null]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('uidClaimsNamingNoAccount')]
+    public function testASignInRetiresNothingForACookieNamingNoAccount(mixed $uid): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore();
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => $uid]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertTrue($result);
+        $this->assertSame([], $tokens->calls);
+    }
+
     public function testRetirePresentedRememberCannotConfirmWithoutTheKey(): void
     {
         $tokens = self::tokenStore();

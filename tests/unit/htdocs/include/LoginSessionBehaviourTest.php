@@ -398,7 +398,7 @@ final class LoginSessionBehaviourTest extends TestCase
             'setVar:last_login',
             'insertUser:5',
             'event:core.behavior.user.login:uid=5', // ... and the new one is seeded before the event
-            'retirePresented:5',                     // unticked: the presented cookie is retired, nothing issued
+            'retirePresented:5:any-account',         // unticked: the presented cookie, whoever's, is retired, nothing issued
             'setcookie:xoops_user:expire',
             'setcookie:xoops_user:expire',
             'doLoginMaintenance:5',
@@ -414,7 +414,7 @@ final class LoginSessionBehaviourTest extends TestCase
     {
         $e   = $this->establish($this->user(), true);
         $log = $GLOBALS['sandboxLog'];
-        $retire = array_search('retirePresented:5', $log, true);
+        $retire = array_search('retirePresented:5:any-account', $log, true);
         $issue  = array_search('issueRemember:5:', $log, true);
         self::assertIsInt($retire);
         self::assertIsInt($issue);
@@ -444,6 +444,66 @@ final class LoginSessionBehaviourTest extends TestCase
         self::assertStringContainsString('could not be cleared', $e->getMessage());
     }
 
+    /**
+     * A challenge removes the presented cookie before it completes; when it
+     * could not confirm that cookie's retirement, the completion says so.
+     */
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aCompletionReportsACookieTheChallengeCouldNotRetire(): void
+    {
+        $fn = self::NS . '\\xoops_login_establish_session';
+        try {
+            $fn($this->user(), true, '', null, false);
+            self::fail('expected a redirect');
+        } catch (RedirectHeaderException $e) {
+        }
+        self::assertSame(5, $_SESSION['xoopsUserId']);
+        self::assertSame([], array_filter($GLOBALS['sandboxLog'], static fn (string $l): bool => str_starts_with($l, 'issueRemember:')));
+        self::assertSame(5, $e->time);
+        self::assertStringContainsString('could not be cleared', $e->getMessage());
+    }
+
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aChallengeRecordsACookieItCouldNotRetire(): void
+    {
+        $GLOBALS['sandboxRetired'] = false;
+        $fn = self::NS . '\\xoops_login_begin_challenge';
+        try {
+            $fn($this->user(), 'enrolled', 'gen-1', true, '');
+            self::fail('expected a redirect');
+        } catch (RedirectHeaderException $e) {
+            // said before the challenge too: the visitor may abandon it
+            self::assertSame(5, $e->time);
+            self::assertStringStartsWith(_US_2FA_PROMPT . '<br>', $e->getMessage());
+            self::assertStringContainsString('could not be cleared', $e->getMessage());
+        }
+        self::assertFalse($_SESSION['xoops2faPending']['retired']);
+        self::assertCount(2, array_keys($GLOBALS['sandboxLog'], 'setcookie:xoops_user:expire', true), 'removed from the browser all the same');
+    }
+
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aChallengeThatCannotRotateStillReportsACookieItCouldNotRetire(): void
+    {
+        $GLOBALS['sandboxRetired'] = false;
+        $GLOBALS['sandboxRotate']  = false;
+        $fn = self::NS . '\\xoops_login_begin_challenge';
+        try {
+            $fn($this->user(), 'enrolled', 'gen-1', true, '');
+            self::fail('expected a redirect');
+        } catch (RedirectHeaderException $e) {
+            self::assertSame(5, $e->time);
+            self::assertStringStartsWith(_US_2FA_UNAVAILABLE . '<br>', $e->getMessage());
+            self::assertStringContainsString('could not be cleared', $e->getMessage());
+        }
+        self::assertSame([], $_SESSION);
+    }
+
     #[Test]
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
@@ -466,7 +526,9 @@ final class LoginSessionBehaviourTest extends TestCase
         self::assertTrue($pending['remember']);
         self::assertSame('/modules/news/', $pending['redirect']);
         self::assertEqualsWithDelta(time() + 300, $pending['expires'], 5);
-        self::assertSame(['setcookie:xoops_user:expire', 'setcookie:xoops_user:expire', 'regenerate_id:uid=stale'], $GLOBALS['sandboxLog'], 'expires both cookie forms without account writes or events');
+        self::assertTrue($pending['retired']);
+        // the presented cookie, whoever's, is retired before both cookie forms expire; no account writes or events
+        self::assertSame(['retirePresented:5:any-account', 'setcookie:xoops_user:expire', 'setcookie:xoops_user:expire', 'regenerate_id:uid=stale'], $GLOBALS['sandboxLog']);
         self::assertSame([], $user->writes);
         // An e-mail account keeps its pending login as long as the mailed code it is waiting for.
         try {
@@ -486,7 +548,7 @@ final class LoginSessionBehaviourTest extends TestCase
         self::assertSame(5, $_SESSION['xoopsUserId']);
         self::assertSame('gen-1', $_SESSION['xoops2faGeneration']);
         self::assertFalse($_SESSION['xoops2faVerified']);
-        self::assertContains('retirePresented:5', $GLOBALS['sandboxLog']);
+        self::assertContains('retirePresented:5:any-account', $GLOBALS['sandboxLog']);
         self::assertSame([], array_filter($GLOBALS['sandboxLog'], static fn (string $l): bool => str_starts_with($l, 'issueRemember:')));
         self::assertContains('setcookie:xoops_user:expire', $GLOBALS['sandboxLog']);
     }
@@ -901,8 +963,8 @@ final class LoginSessionBehaviourTest extends TestCase
                 return $GLOBALS['sandboxRemembered'];
             }
             // The real helpers are covered by XoopsUserUtilityTest; here only the calls and their order matter.
-            public static function retirePresentedRemember(int $uid, object $members): bool {
-                $GLOBALS['sandboxLog'][] = 'retirePresented:' . $uid;
+            public static function retirePresentedRemember(int $uid, object $members, ?object $storage = null, bool $anyAccount = false): bool {
+                $GLOBALS['sandboxLog'][] = 'retirePresented:' . $uid . ($anyAccount ? ':any-account' : '');
                 return $GLOBALS['sandboxRetired'];
             }
             public static function issueRememberCookie(object $user, string $generation, object $members): bool {

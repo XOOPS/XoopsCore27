@@ -544,14 +544,20 @@ class XoopsUserUtility
     }
 
     /**
-     * Retire the remember-me credential this browser presents, when it is the account's own.
+     * Retire the remember-me credential this browser presents.
      *
      * Called before a password sign-in issues a new cookie (or none) and by
      * logout, so the cookie this browser held stops working everywhere, also
-     * where a copy of it was taken. A cookie of another account, an unsigned
-     * or expired one, or one without a credential is not this account's
-     * live credential: nothing is retired and that is no failure. A retired
-     * row and a row that was no longer live are both success.
+     * where a copy of it was taken. Logout retires only the account's own
+     * cookie. A sign-in ($anyAccount) also retires another account's: the
+     * browser loses that cookie to the new sign-in either way, and whoever
+     * presents a cookie signed with the site key could restore that account
+     * and log out, which retires it too. Only the one row the cookie names is
+     * retired, under the account the signed cookie names, never that
+     * account's other devices. An unsigned or expired cookie, one without a
+     * credential, or (for logout) one of another account is nothing to
+     * retire, and that is no failure. A retired row and a row that was no
+     * longer live are both success.
      *
      * Failure means the server could not confirm the retirement: the signing
      * key could not be read (a live row may exist once it returns) or the
@@ -561,9 +567,10 @@ class XoopsUserUtility
      * @param int                            $uid           the account signing in or out (0 for none)
      * @param XoopsMemberHandler             $memberHandler provides the token store
      * @param \Xmf\Key\StorageInterface|null $storage       storage of the key to verify with; null for the site's own
-     * @return bool true when nothing this account presented is left live, false when that is unconfirmed
+     * @param bool                           $anyAccount    also retire a cookie of another account (a sign-in)
+     * @return bool true when nothing presented is left live, false when that is unconfirmed
      */
-    public static function retirePresentedRemember(int $uid, object $memberHandler, ?\Xmf\Key\StorageInterface $storage = null): bool
+    public static function retirePresentedRemember(int $uid, object $memberHandler, ?\Xmf\Key\StorageInterface $storage = null, bool $anyAccount = false): bool
     {
         $name = self::rememberCookieName();
         if ('' === $name || $uid < 1) {
@@ -578,7 +585,11 @@ class XoopsUserUtility
             return false;
         }
         $claims = self::readRememberClaims($key, $token);
-        if (false === $claims || ($claims->uid ?? null) !== $uid || false === ($rt = self::rememberCredential($claims))) {
+        if (false === $claims || false === ($rt = self::rememberCredential($claims))) {
+            return true;
+        }
+        $owner = $claims->uid ?? null;
+        if (!is_int($owner) || $owner < 1 || (!$anyAccount && $owner !== $uid)) {
             return true;
         }
         $tokens = $memberHandler->getTokenHandler();
@@ -586,7 +597,7 @@ class XoopsUserUtility
             return false;
         }
         try {
-            $tokens->verify($uid, XoopsMemberHandler::REMEMBER_SCOPE, $rt, true);
+            $tokens->verify($owner, XoopsMemberHandler::REMEMBER_SCOPE, $rt, true);
         } catch (\Throwable $e) {
             return false;
         }

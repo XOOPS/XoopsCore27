@@ -61,7 +61,7 @@ class VersionTest extends TestCase
     {
         // Version may contain status like -Beta, -RC, -Alpha, or be stable
         $validPatterns = [
-            '/^XOOPS\s+\d+\.\d+\.\d+$/',                    // Stable
+            '/^XOOPS\s+\d+\.\d+\.\d+(?:\.\d+)?$/',          // Stable, or a fix release such as 2.7.4.1
             '/^XOOPS\s+\d+\.\d+\.\d+-Alpha\d*$/',           // Alpha
             '/^XOOPS\s+\d+\.\d+\.\d+-Beta\d*$/',            // Beta
             '/^XOOPS\s+\d+\.\d+\.\d+-RC\d*$/',              // Release Candidate
@@ -193,7 +193,7 @@ class VersionTest extends TestCase
     {
         // Version should either be stable (no suffix) or have a valid pre-release suffix
         $this->assertMatchesRegularExpression(
-            '/^XOOPS\s+\d+\.\d+\.\d+(?:-(Alpha|Beta|RC|Dev)\d*)?$/',
+            '/^XOOPS\s+\d+\.\d+\.\d+(?:\.\d+)?(?:-(Alpha|Beta|RC|Dev)\d*)?$/',
             XOOPS_VERSION,
             'Version should be stable or have a valid pre-release suffix'
         );
@@ -219,8 +219,8 @@ class VersionTest extends TestCase
 
     public function testVersionSemanticFormat()
     {
-        // Test full semantic versioning format: MAJOR.MINOR.PATCH[-STATUS]
-        $pattern = '/^XOOPS\s+\d+\.\d+\.\d+(?:-[A-Za-z]+\d*)?$/';
+        // MAJOR.MINOR.PATCH[.FIX][-STATUS]; a fix release such as 2.7.4.1 adds a fourth number
+        $pattern = '/^XOOPS\s+\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z]+\d*)?$/';
         $this->assertMatchesRegularExpression(
             $pattern,
             XOOPS_VERSION,

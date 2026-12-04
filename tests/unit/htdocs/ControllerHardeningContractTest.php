@@ -138,12 +138,34 @@ final class ControllerHardeningContractTest extends TestCase
         // image as well as the original.
         $this->assertStringContainsString('header("Content-type: {$cachedMimetype}"); header(\'X-Content-Type-Options: nosniff\');', $src);
         $this->assertStringContainsString('header("Content-type: {$imageMimetype}"); header(\'X-Content-Type-Options: nosniff\'); header("Content-disposition: filename={$imageFilename}");', $src);
-        // The blank placeholder (no source, missing image, missing category) is
-        // sent from one place, and that place sends nosniff too.
+        // The blank placeholder (no source, missing image, missing category,
+        // category the visitor may not read) is sent from one place, and that
+        // place sends nosniff too.
         $this->assertSame(1, substr_count($src, "header('Content-type: image/gif');"));
         $this->assertSame(1, substr_count($src, 'blank.gif'));
         $this->assertStringContainsString("header('Content-type: image/gif'); header('X-Content-Type-Options: nosniff'); readfile(XOOPS_UPLOAD_PATH . '/blank.gif');", $src);
-        $this->assertSame(3, substr_count($src, 'exitBlankImage();'));
+        $this->assertSame(4, substr_count($src, 'exitBlankImage();'));
+    }
+
+    #[Test]
+    public function imagesByIdLoadTheVisitorOutsideProtectorsFloodCount(): void
+    {
+        $src = self::src('image.php');
+        // One parse of id decides both the bootstrap and the source, so an id
+        // that selects nothing never starts a session for a plain file.
+        $this->assertStringContainsString('$loadVisitor = $requestedImageId > 0;', $src);
+        $this->assertStringContainsString('$imageId = $requestedImageId;', $src);
+        $this->assertStringNotContainsString("Request::getInt('id'", $src);
+        // Every image of a page is a request; Protector must not count them as a flood.
+        $session = strpos($src, "\$xoopsOption['nocommon'] = true; } else {");
+        $skip    = strpos($src, "define('PROTECTOR_SKIP_DOS_CHECK', 1);");
+        $boot    = strpos($src, "require_once __DIR__ . '/mainfile.php';");
+        $this->assertNotFalse($session);
+        $this->assertNotFalse($skip);
+        $this->assertLessThan($skip, $session);
+        $this->assertLessThan($boot, $skip);
+        // Without browser caching, a restricted image is still private.
+        $this->assertStringContainsString("header('Cache-Control: private, no-store');", $src);
     }
 
     #[Test]

@@ -155,6 +155,14 @@ try {
         imgtCheck($site->request("/image.php?id=$id", $visitor)['body'] === $blank, "A visitor got image $id of a category Anonymous may not read");
         imgtCheck($site->request("/image.php?id=$id&width=2", $visitor)['body'] === $blank, "A visitor got a resized copy of image $id");
     }
+    // A refusal, or an id that selects no image, is kept by no cache.
+    foreach (["/image.php?id=$membersId", '/image.php?id=999999'] as $path) {
+        $page = $site->request($path, $visitor);
+        imgtCheck($page['body'] === $blank && imgtHeader($page['headers'], 'Cache-Control') === 'private, no-store', "The blank image for $path may be kept: " . imgtHeader($page['headers'], 'Cache-Control'));
+    }
+    $page = $site->request("/image.php?id=$publicId&width=2", $visitor);
+    imgtCheck($page['status'] === 200 && imgtHeader($page['headers'], 'Content-Type') === 'image/png', 'A visitor did not get a resized public image');
+    imgtCheck(imgtHeader($page['headers'], 'Cache-Control') === 'private, max-age=31536000', 'A resized public image is not kept by the browser alone: ' . imgtHeader($page['headers'], 'Cache-Control'));
     imgtQuiet($site, 'visitor requests');
     echo "PASS: a visitor gets images of categories Anonymous may read, and a blank image for the others\n";
 
@@ -166,6 +174,17 @@ try {
     imgtCheck(imgtHeader($page['headers'], 'Cache-Control') === 'private, no-cache', 'A members-only image may be reused without a new check: ' . imgtHeader($page['headers'], 'Cache-Control'));
     $page = $site->request("/image.php?id=$membersId&nocache=1", $member);
     imgtCheck($page['body'] === $members && imgtHeader($page['headers'], 'Cache-Control') === 'private, no-store', 'A members-only image asked for without cache is not private: ' . imgtHeader($page['headers'], 'Cache-Control'));
+    $page = $site->request("/image.php?id=$membersId&width=2&nocache=1", $member);
+    imgtCheck($page['status'] === 200 && imgtHeader($page['headers'], 'Content-Type') === 'image/png', 'A member did not get a resized members-only image');
+    imgtCheck(imgtHeader($page['headers'], 'Cache-Control') === 'private, no-store', 'A resized members-only image asked for without cache is not private: ' . imgtHeader($page['headers'], 'Cache-Control'));
+    // The browser's copy is confirmed only to a visitor who may still see it.
+    $page = $site->request("/image.php?id=$membersId", $member);
+    $etag = imgtHeader($page['headers'], 'ETag');
+    imgtCheck($etag !== '', 'A members-only image was sent without an ETag');
+    $raw = imgtRaw($site, "/image.php?id=$membersId", $member, ['If-None-Match: ' . $etag]);
+    imgtCheck(str_contains(strtok($raw['headers'], "\n"), ' 304 '), 'A member revalidating an unchanged image did not get 304: ' . strtok($raw['headers'], "\n"));
+    $raw = imgtRaw($site, "/image.php?id=$membersId", [], ['If-None-Match: ' . $etag]);
+    imgtCheck(str_contains(strtok($raw['headers'], "\n"), ' 200 ') && $raw['body'] === $blank, 'A visitor revalidating a members-only image was told to reuse it: ' . strtok($raw['headers'], "\n"));
     imgtCheck($site->request("/image.php?id=$hiddenId", $member)['body'] === $blank, 'A member got the image of a category no group may read');
     imgtCheck($site->request("/image.php?id=$uploadsId", $member)['body'] === $blank, 'A member got the image of a category they may write but not read');
     imgtQuiet($site, 'member requests');
@@ -191,6 +210,10 @@ try {
     $fresh = [];
     $page = $site->request('/image.php?src=/uploads/blank.gif', $fresh);
     imgtCheck($page['body'] === $blank && $page['cookies'] === [], 'A plain file request started a session or did not return the file');
+    $fresh = [];
+    $page  = $site->request('/image.php?src=/uploads/blank.gif&width=2&nocache=1', $fresh);
+    imgtCheck($page['status'] === 200 && $page['cookies'] === [], 'A resized plain file failed or started a session');
+    imgtCheck(imgtHeader($page['headers'], 'Cache-Control') === 'private, no-store', 'A resized plain file asked for without cache may be kept: ' . imgtHeader($page['headers'], 'Cache-Control'));
     imgtQuiet($site, 'plain file request');
     $fresh = [];
     $page  = $site->request('/image.php?id=abc&src=/uploads/blank.gif', $fresh);

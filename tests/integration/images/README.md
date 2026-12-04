@@ -3,7 +3,8 @@
 Run from the repository root with the same requirements and disposable
 database settings as `tests/integration/auth/run.php` (see
 `tests/integration/auth/README.md`, which also describes the installed site
-both use):
+both use), plus the GD extension with PNG support, which creates the test
+images and serves resized copies:
 
 ```sh
 XOOPS_2FA_TEST_DATABASE=xoops_twofactor_test \

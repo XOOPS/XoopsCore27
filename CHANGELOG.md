@@ -5,6 +5,61 @@ history by git-cliff — **do not edit it by hand**. For curated, narrative
 release notes see [`docs/changelog.270.txt`](docs/changelog.270.txt) and
 [`docs/lang_diff.txt`](docs/lang_diff.txt).
 
+## [Unreleased]
+
+### Bug Fixes
+- **mail**: Keep English text for keys a site translation lacks
+- **image**: Keep refused and no-cache image responses private
+- **banners**: Add banner client logout and confirm the statistics mail
+- **include**: Check the cacheid secret is a string before returning it
+- **include**: Initialize the cacheid secret before the key read
+- **themes**: Show the current module icon in xswatch5 and drop unused xbootstrap5 files
+- **install**: Name the wizard menu buttons as navigation toggles
+- **themes**: Restore the main menu highlight and the mobile thread-top anchor
+- **upgrade**: Tidy the recovery folder after a restore and name stuck probe files
+- **upgrade**: Discard empty theme archives after failed captures
+- **upgrade**: Clarify archive tuple types and directory checks
+- **upgrade**: Allow theme archiving to retry after permissions are fixed
+- **themes**: Keep primary badge links readable across Bootswatch palettes
+- **upgrade**: Preserve theme assets until the webmaster opts to archive them
+- **themes**: Restore mobile forum controls and accessible Bootstrap markup
+- **install**: Handle missing translations for wizard help
+- **media**: Guard Bootstrap asset directories against listings
+- **profile**: Delete the profile row when an account is deleted
+- **logger**: Remove the notrace marker only after a real exception class
+- **logger**: Bound the error log entry and exempt it in the pre-commit sniff
+- **logger**: Write a hidden fatal error to the PHP error log
+- **dist**: Ship docs and extras in the source package, drop development files
+- **textsanitizer**: Use the shipped defaults when the config copy fails
+- **user**: Refuse a new password holding a NUL byte
+- **browse**: Serve an empty script or stylesheet, test ".php" on the file name
+- **browse**: Refuse .phtml and serve HTML and XML sandboxed
+
+### Documentation
+- Give the PHP range as 8.2 through 8.6 in the remaining places
+- XOOPS 2.7.5 supports PHP 8.2 through 8.6
+
+### Miscellaneous
+- **xoops_lib**: Update XMF to 1.3.4 RC6
+- **xoops_lib**: Update helpers to 1.1.4, XMF to 1.3.4 RC4 and moduletools to 1.7.3
+- **xoops_lib**: Update smartyextensions to 2.0.0 Beta3
+
+### Other
+- Bootstrap 5.3.9
+
+### Refactor
+- **user**: Read the new password constants through the usual guard
+
+### Security
+- **xoops_lib**: Update PHPMailer to 7.4.1
+- **image**: Serve image.php?id= by the category's read right
+
+### Testing
+- **integration**: Tighten site fixture cleanup and cookie checks
+- **integration**: Sign-in, remember-me restore and sign-out over HTTP
+- **upgrade**: Mark and document the menu button test
+- **profile**: Prove the delete listener through XoopsPreload
+
 ## [v2.7.5-Beta2] - 2026-11-21
 
 ### Bug Fixes

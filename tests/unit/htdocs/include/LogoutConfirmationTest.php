@@ -1,12 +1,21 @@
 <?php
-/*
+/**
+ * Unit tests for the logout helpers in include/logout.php
+ *
  * You may not change or alter any portion of this comment or credits
  * of supporting developers from this source code or any supporting source code
  * which is considered copyrighted (c) material of the original comment or credit authors.
- *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * @category  Tests
+ * @package   core
+ * @author    XOOPS Development Team
+ * @copyright (c) 2000-2026 XOOPS Project (https://xoops.org)
+ * @license   GNU GPL 2 (https://www.gnu.org/licenses/gpl-2.0.html)
+ * @link      https://xoops.org
+ * @since     2.7.5
  */
 
 declare(strict_types=1);
@@ -31,13 +40,6 @@ use RedirectHeaderException;
  * real validator.
  *
  * Each test runs in its own process: the file can be evaluated only once.
- *
- * @category  XoopsTest
- * @package   XoopsCore27
- * @author    XOOPS Development Team
- * @copyright 2000-2026 XOOPS Project (https://xoops.org)
- * @license   GNU GPL 2 or later (https://www.gnu.org/licenses/gpl-2.0.html)
- * @link      https://xoops.org
  */
 final class LogoutConfirmationTest extends TestCase
 {

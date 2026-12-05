@@ -68,12 +68,32 @@ class XoopsUserUtility
      * for a legacy unsalted hash. This runs during login and session restore,
      * so neither the read, the repair nor the report of a failure may throw.
      *
-     * @param \Xmf\Key\StorageInterface|null $storage key storage; null for the
-     *                                                site's own key files
+     * A key object, which callers passed before 2.7.5, is still accepted: its
+     * signing bytes are read and checked as in 2.7.4.1, but a damaged key is
+     * not replaced, since the storage behind it cannot be reached.
+     *
+     * @param \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored key storage, or the key
+     *                                                itself; null for the site's own key files
      * @return \Xmf\Key\KeyAbstract|null null when no signing bytes are available
      */
-    public static function rememberKey(?\Xmf\Key\StorageInterface $storage = null): ?\Xmf\Key\KeyAbstract
+    public static function rememberKey(\Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored = null): ?\Xmf\Key\KeyAbstract
     {
+        if ($stored instanceof \Xmf\Key\KeyAbstract) {
+            $signing = self::readRememberSigning(static fn (): mixed => $stored->getSigning());
+            if ($signing instanceof \Throwable) {
+                self::warnRememberKey(self::describeRememberKeyFailure($signing));
+
+                return null;
+            }
+            if (false === $signing) {
+                self::warnRememberKey('the stored key is damaged or empty');
+
+                return null;
+            }
+
+            return self::rememberKeySnapshot($signing);
+        }
+        $storage = $stored;
         if (null === $storage) {
             set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
             try {
@@ -90,14 +110,15 @@ class XoopsUserUtility
             }
         }
 
-        $signing  = self::readRememberSigning($storage);
+        $read     = static fn (): mixed => $storage->fetch('rememberme');
+        $signing  = self::readRememberSigning($read);
         $state    = null;
         $replaced = false;
         if (false === $signing) {
             $state = self::rememberKeyState($storage);
             if ('unreadable' !== $state) {
                 $replaced = self::replaceRememberKey($storage);
-                $signing  = self::readRememberSigning($storage);
+                $signing  = self::readRememberSigning($read);
                 // The write revoked every cookie, whether or not the key reads back now.
                 if ('damaged' === $state && true === $replaced) {
                     self::warnRememberKey('the stored key was damaged and has been replaced', E_USER_NOTICE);
@@ -107,15 +128,30 @@ class XoopsUserUtility
                 }
             }
         }
-        if (!is_string($signing)) {
-            self::warnRememberKey(match (true) {
-                $signing instanceof \Throwable     => self::describeRememberKeyFailure($signing),
-                'damaged' === $state && !$replaced => 'the stored key is damaged and could not be replaced',
-                default                            => 'no signing bytes in key storage',
-            });
+        if ($signing instanceof \Throwable) {
+            self::warnRememberKey(self::describeRememberKeyFailure($signing));
 
             return null;
         }
+        if (!is_string($signing)) {
+            self::warnRememberKey('damaged' === $state && true !== $replaced
+                ? 'the stored key is damaged and could not be replaced'
+                : 'no signing bytes in key storage');
+
+            return null;
+        }
+
+        return self::rememberKeySnapshot($signing);
+    }
+
+    /**
+     * A key that holds the given signing bytes in memory only.
+     *
+     * @param string $signing the signing bytes
+     * @return \Xmf\Key\KeyAbstract
+     */
+    private static function rememberKeySnapshot(string $signing): \Xmf\Key\KeyAbstract
+    {
         $snapshot = new \Xmf\Key\ArrayStorage();
         $snapshot->save('rememberme', $signing);
 
@@ -128,18 +164,34 @@ class XoopsUserUtility
      * The storage's file calls can warn with a full filesystem path, and a
      * storage that prints is contained, so both are kept from the page.
      *
-     * @param \Xmf\Key\StorageInterface $storage the key storage
+     * @param callable(): mixed $read reads the signing bytes from the storage or the key
      * @return string|false|\Throwable the signing bytes; false when no
      *                                 well-formed key is stored; the error
      *                                 when the read failed
      */
-    private static function readRememberSigning(\Xmf\Key\StorageInterface $storage): string|false|\Throwable
+    private static function readRememberSigning(callable $read): string|false|\Throwable
+    {
+        $signing = self::readRememberBytes($read);
+        if ($signing instanceof \Throwable) {
+            return $signing;
+        }
+
+        return self::isRememberKeyBytes($signing) ? $signing : false;
+    }
+
+    /**
+     * Read from key storage with its warnings and output held back.
+     *
+     * @param callable(): mixed $read reads the signing bytes from the storage or the key
+     * @return mixed what the read returned, or what was thrown
+     */
+    private static function readRememberBytes(callable $read): mixed
     {
         set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
         $level = ob_get_level();
         ob_start();
         try {
-            $signing = $storage->fetch('rememberme');
+            $signing = $read();
         } catch (\Throwable $e) {
             $signing = $e;
         } finally {
@@ -153,11 +205,8 @@ class XoopsUserUtility
                 restore_error_handler();
             }
         }
-        if ($signing instanceof \Throwable) {
-            return $signing;
-        }
 
-        return self::isRememberKeyBytes($signing) ? $signing : false;
+        return $signing;
     }
 
     /**
@@ -165,17 +214,27 @@ class XoopsUserUtility
      *
      * Only a key file that can be read and holds no key is damaged: a folder
      * in its place, or a file PHP may not read, is unreadable and must not be
-     * replaced, since the key in it can be intact.
+     * replaced, since the key in it can be intact. Other storage reports a
+     * failed read as false (StorageInterface::fetch()), so there only stored
+     * bytes that are not a key are damaged; a key that exists but reads as
+     * false, or reads as a key on this second look, is unreadable for now.
      *
      * @param \Xmf\Key\StorageInterface $storage the key storage
-     * @return 'missing'|'damaged'|'unreadable'
+     * @return string 'missing', 'damaged' or 'unreadable'
      */
     private static function rememberKeyState(\Xmf\Key\StorageInterface $storage): string
     {
         set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
         try {
             if (!($storage instanceof \Xmf\Key\FileStorage)) {
-                return true === $storage->exists('rememberme') ? 'damaged' : 'missing';
+                if (true !== $storage->exists('rememberme')) {
+                    return 'missing';
+                }
+
+                $bytes = self::readRememberBytes(static fn (): mixed => $storage->fetch('rememberme'));
+
+                // A key that reads well now failed only for a moment: it is not replaced.
+                return is_string($bytes) && !self::isRememberKeyBytes($bytes) ? 'damaged' : 'unreadable';
             }
             $file = (string) (new \ReflectionMethod($storage, 'fileName'))->invoke($storage, 'rememberme');
             clearstatcache(true, $file);
@@ -342,19 +401,22 @@ class XoopsUserUtility
      * token issued before that claim existed carries ''.
      *
      * @param mixed                          $token         raw cookie value
-     * @param XoopsMemberHandler             $memberHandler loads the claimed account with getUser()
-     * @param \Xmf\Key\StorageInterface|null $storage       storage of the key to verify with; null for the site's own
+     * @param XoopsMemberHandler             $memberHandler loads the claimed account with lookupUser(), or
+     *                                                      with getUser() on a handler without it
+     * @param \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored storage of the key to verify with,
+     *                                                      or the key itself (as before 2.7.5); null for the site's own
      * @return array{user: XoopsUser, fgen: string}|false|null the account and its
      *         token's factor generation; false when the cookie is refused and
-     *         should be removed; null when no signing key is available right
-     *         now, so the cookie is kept for a later request
+     *         should be removed; null when no signing key is available or the
+     *         account cannot be read right now, so the cookie is kept for a
+     *         later request
      */
-    public static function rememberedUser(mixed $token, object $memberHandler, ?\Xmf\Key\StorageInterface $storage = null): array|false|null
+    public static function rememberedUser(mixed $token, object $memberHandler, \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored = null): array|false|null
     {
         if (!is_string($token) || '' === $token) {
             return false;
         }
-        $key = self::rememberKey($storage);
+        $key = self::rememberKey($stored);
         if (null === $key) {
             return null;
         }
@@ -370,10 +432,16 @@ class XoopsUserUtility
         if (!is_string($fgen)) {
             return false;
         }
+        // lookupUser() tells a failed read (null) from a missing account (false);
+        // getUser() returns null for both, so only a throw counts as a failed read there.
+        $distinguishes = is_callable([$memberHandler, 'lookupUser']);
         try {
-            $user = $memberHandler->getUser($claims->uid);
-        } catch (\Throwable $e) {
+            $user = $distinguishes ? $memberHandler->lookupUser($claims->uid) : $memberHandler->getUser($claims->uid);
+        } catch (\Throwable) {
             // The account cannot be read right now: the cookie waits for a later request.
+            return null;
+        }
+        if (null === $user && $distinguishes) {
             return null;
         }
         if (!($user instanceof XoopsUser) || (int) $user->getVar('uid') !== $claims->uid || !$user->isActive()

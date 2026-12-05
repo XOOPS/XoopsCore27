@@ -141,8 +141,10 @@ final class InstalledSite
         self::check($seedExit === 0 && str_contains((string) file_get_contents($this->temp . '/seed.log'), 'Installed shipped schema and seed data'), 'Seed failed: ' . file_get_contents($this->temp . '/seed.log'));
         // Mail is intentionally unavailable; the real best-effort notice code runs.
         // PHP errors go to this run's own file, whatever error_log php.ini names.
+        // Where OPcache runs, it checks an included file's timestamp on every
+        // request, so a file a test changes is seen whatever php.ini sets.
         $address = substr($this->url, strlen('http://'));
-        $this->server = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_log=' . $this->temp . '/php-error.log', '-d', 'session.name=PHPSESSID', '-d', 'session.serialize_handler=php_serialize', '-d', 'disable_functions=mail,popen', '-d', 'SMTP=127.0.0.1', '-d', 'smtp_port=1', '-S', $address, '-t', $this->docroot], [['pipe', 'r'], ['file', $this->temp . '/server.log', 'a'], ['file', $this->temp . '/server.log', 'a']], $pipes, $this->docroot, null, ['create_no_window' => true]);
+        $this->server = proc_open([PHP_BINARY, '-d', 'opcache.validate_timestamps=1', '-d', 'opcache.revalidate_freq=0', '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_log=' . $this->temp . '/php-error.log', '-d', 'session.name=PHPSESSID', '-d', 'session.serialize_handler=php_serialize', '-d', 'disable_functions=mail,popen', '-d', 'SMTP=127.0.0.1', '-d', 'smtp_port=1', '-S', $address, '-t', $this->docroot], [['pipe', 'r'], ['file', $this->temp . '/server.log', 'a'], ['file', $this->temp . '/server.log', 'a']], $pipes, $this->docroot, null, ['create_no_window' => true]);
         self::check(is_resource($this->server), 'Could not start HTTP server');
         fclose($pipes[0]);
         // The port was released before the server bound it, so another process

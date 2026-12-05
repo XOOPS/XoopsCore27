@@ -176,6 +176,43 @@ class XoopsMemberHandler
     }
 
     /**
+     * Retrieve a user, telling a missing account from a failed read.
+     *
+     * getUser() returns null for both, since the database reports a failed
+     * query as false rather than an exception. A caller that must not treat an
+     * unreadable account as a missing one (the remember-me restore keeps its
+     * cookie for a later request) uses this instead. A found account joins the
+     * getUser() cache; a failed read is not cached.
+     *
+     * @param int $id ID of the user
+     * @return XoopsUser|false|null the account; false when no account has this ID;
+     *                              null when the account could not be read
+     */
+    public function lookupUser(int $id): XoopsUser|false|null
+    {
+        if ($id < 1) {
+            return false;
+        }
+        if (isset($this->membersWorkingList[$id])) {
+            return $this->membersWorkingList[$id];
+        }
+        /** @var XoopsMySQLDatabase $db */
+        $db     = $this->userHandler->db;
+        $result = $db->query('SELECT * FROM ' . $this->userHandler->table . ' WHERE uid = ' . $id);
+        if (!$db->isResultSet($result) || !($result instanceof \mysqli_result)) {
+            return null;
+        }
+        $row = $db->fetchArray($result);
+        if (!is_array($row)) {
+            return false;
+        }
+        $user = $this->userHandler->create(false);
+        $user->assignVars($row);
+
+        return $this->membersWorkingList[$id] = $user;
+    }
+
+    /**
      * Delete a group
      * @param XoopsGroup $group Reference to the group to delete
      * @return bool TRUE on success, FALSE on failure

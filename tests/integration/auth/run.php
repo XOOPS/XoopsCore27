@@ -163,16 +163,16 @@ function authIssued(array $response, string $name): array
 }
 
 /**
- * Waits until a server with OPcache checks the key file again.
+ * Waits until a server with OPcache can tell the key file changed.
  *
- * OPcache looks at an included file's timestamp at most every
- * opcache.revalidate_freq seconds (2 by default), and until then serves the
- * copy it holds. This run changes the key file behind the server's back, as
- * an administrator would, so it waits that long before the next request.
+ * This run changes the key file behind the server's back, as an
+ * administrator would. InstalledSite starts the server with OPcache checking
+ * timestamps on every request, and a timestamp counts whole seconds, so one
+ * second is enough.
  */
 function authAfterKeyFileChange(): void
 {
-    sleep(max(0, (int) ini_get('opcache.revalidate_freq')) + 1);
+    sleep(1);
 }
 
 /**
@@ -359,9 +359,10 @@ try {
     $response = authSignIn($site, $off, true);
     authCheck(authUid($site, $off) === 1 && authCookies($response, $cookieName) === [], 'With remember-me disabled, sign-in failed or wrote a remember-me cookie: ' . $response['headers']);
     $sessionId = $off['PHPSESSID'];
-    $leftover = [$cookieName => $remembered[$cookieName]];
+    // A cookie that restores with remember-me on (signed with the replacement key).
+    $leftover = [$cookieName => $fresh[$cookieName]];
     $response = $site->request('/user.php', $leftover);
-    authCheck(authUid($site, $leftover) === null && isset($leftover[$cookieName]), 'With remember-me disabled, an old cookie signed in or was touched: ' . $response['headers']);
+    authCheck(authUid($site, $leftover) === null && authCookies($response, $cookieName) === [] && ($leftover[$cookieName] ?? null) === $fresh[$cookieName], 'With remember-me disabled, an old cookie signed in or was touched: ' . $response['headers']);
     authSignOut($site, $off, '/user.php?op=logout');
     authCheck(authUid($site, $off) === null && authUid($site, ['PHPSESSID' => $sessionId]) === null, 'With remember-me disabled, sign-out did not end the session');
     authQuiet($site, 'Remember-me disabled');

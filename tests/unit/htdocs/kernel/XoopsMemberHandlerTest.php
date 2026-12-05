@@ -185,6 +185,61 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertInstanceOf(XoopsUser::class, $result);
     }
 
+    // =========================================================================
+    // lookupUser(): a missing account (false) apart from a failed read (null)
+    // =========================================================================
+
+    private function lookupResult(): \mysqli_result
+    {
+        $this->userHandler->table = 'xoops_users';
+
+        return (new \ReflectionClass(\mysqli_result::class))->newInstanceWithoutConstructor();
+    }
+
+    public function testLookupUserReturnsNullWhenTheQueryFails(): void
+    {
+        $this->userHandler->table = 'xoops_users';
+        $this->db->expects($this->once())->method('query')->with('SELECT * FROM xoops_users WHERE uid = 5')->willReturn(false);
+        $this->db->method('isResultSet')->willReturn(false);
+        $this->userHandler->expects($this->never())->method('create');
+
+        $this->assertNull($this->handler->lookupUser(5));
+        $cache = new ReflectionProperty(XoopsMemberHandler::class, 'membersWorkingList');
+        $this->assertSame([], $cache->getValue($this->handler), 'a failed read is not cached');
+    }
+
+    public function testLookupUserReturnsFalseWhenNoAccountHasTheId(): void
+    {
+        $this->db->method('query')->willReturn($this->lookupResult());
+        $this->db->method('isResultSet')->willReturn(true);
+        $this->db->method('fetchArray')->willReturn(false);
+
+        $this->assertFalse($this->handler->lookupUser(5));
+    }
+
+    public function testLookupUserLoadsAndCachesTheAccount(): void
+    {
+        $this->db->expects($this->once())->method('query')->willReturn($this->lookupResult());
+        $this->db->method('isResultSet')->willReturn(true);
+        $this->db->method('fetchArray')->willReturn(['uid' => 5, 'uname' => 'tester']);
+        $user = $this->createMock(XoopsUser::class);
+        $user->expects($this->once())->method('assignVars')->with(['uid' => 5, 'uname' => 'tester']);
+        $this->userHandler->expects($this->once())->method('create')->with(false)->willReturn($user);
+        $this->userHandler->expects($this->never())->method('get');
+
+        $this->assertSame($user, $this->handler->lookupUser(5));
+        $this->assertSame($user, $this->handler->lookupUser(5), 'served from the cache');
+        $this->assertSame($user, $this->handler->getUser(5), 'shared with getUser()');
+    }
+
+    public function testLookupUserRefusesAnIdBelowOneWithoutAQuery(): void
+    {
+        $this->db->expects($this->never())->method('query');
+
+        $this->assertFalse($this->handler->lookupUser(0));
+        $this->assertFalse($this->handler->lookupUser(-3));
+    }
+
     public function testGetUserReturnsfalseForNonexistent(): void
     {
         $this->userHandler->expects($this->once())

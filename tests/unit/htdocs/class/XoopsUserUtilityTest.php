@@ -673,6 +673,40 @@ class XoopsUserUtilityTest extends TestCase
         $this->assertStringContainsString('has been replaced', $warnings[0][1]);
     }
 
+    /**
+     * StorageInterface::fetch() returns false for a failed read: a key that
+     * exists but reads as false may be intact, so it is not overwritten.
+     */
+    public function testRememberKeyLeavesAKeyThatExistsButCannotBeReadInOtherStorage(): void
+    {
+        $storage = new class extends \Xmf\Key\ArrayStorage {
+            public array $saved = [];
+
+            public function exists($name)
+            {
+                return true;
+            }
+
+            public function fetch($name)
+            {
+                return false;
+            }
+
+            public function save($name, $data)
+            {
+                $this->saved[] = $data;
+
+                return true;
+            }
+        };
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey($storage));
+
+        $this->assertNull($snapshot);
+        $this->assertSame([], $storage->saved, 'an unreadable key is not replaced');
+        $this->assertCount(1, $warnings);
+        $this->assertSame(E_USER_WARNING, $warnings[0][0]);
+    }
+
     public function testRememberKeyCreatesAMissingKeyWithoutANotice(): void
     {
         $storage = self::keyStorage(null);
@@ -948,7 +982,8 @@ class XoopsUserUtilityTest extends TestCase
             'not a string'                 => [static fn (): array => [['token'], $members()]],
             'tampered signature'           => [static fn (): array => [self::token() . 'x', $members()]],
             'signed with another key'      => [static fn (): array => [self::token([], 3600, str_repeat('0', 128)), $members()]],
-            'expired'                      => [static fn (): array => [self::token([], -60), $members()]],
+            // TokenFactory adds exp only for a positive lifetime, so the past one is a claim
+            'expired'                      => [static fn (): array => [self::token(['exp' => time() - 60], 0), $members()]],
             'no expiry claim'              => [static fn (): array => [self::token([], 0), $members()]],
             // json_encode() drops a zero fraction, so only a real fraction stays a float
             'expiry not an integer'        => [static fn (): array => [self::token(['exp' => time() + 3600.5], 0), $members()]],
@@ -993,8 +1028,150 @@ class XoopsUserUtilityTest extends TestCase
         $this->assertNull(\XoopsUserUtility::rememberedUser(self::token(), $members, self::keyStorage(self::STORED_KEY)));
     }
 
+    /**
+     * The database reports a failed query as false, not an exception, and
+     * getUser() returns null for that as for a missing account: lookupUser()
+     * tells the two apart.
+     */
+    public function testRememberedUserKeepsTheCookieWhenTheAccountLookupFailsWithoutThrowing(): void
+    {
+        $lookup = static fn (\XoopsUser|false|null $answer): object => new class ($answer) {
+            public function __construct(private \XoopsUser|false|null $answer)
+            {
+            }
+
+            public function lookupUser(int $uid): \XoopsUser|false|null
+            {
+                return $this->answer;
+            }
+
+            public function getUser(int $uid): never
+            {
+                throw new \LogicException('lookupUser() must be preferred');
+            }
+        };
+        $storage = self::keyStorage(self::STORED_KEY);
+
+        $this->assertNull(\XoopsUserUtility::rememberedUser(self::token(), $lookup(null), $storage), 'a failed read keeps the cookie');
+        $this->assertFalse(\XoopsUserUtility::rememberedUser(self::token(), $lookup(false), $storage), 'a missing account refuses it');
+        $user = self::account();
+        $this->assertSame(['user' => $user, 'fgen' => ''], \XoopsUserUtility::rememberedUser(self::token(), $lookup($user), $storage));
+    }
+
+    public function testRememberedUserReadsANullFromGetUserAsAMissingAccount(): void
+    {
+        $members = new class {
+            public function getUser(int $uid): ?\XoopsUser
+            {
+                return null;
+            }
+        };
+
+        $this->assertFalse(\XoopsUserUtility::rememberedUser(self::token(), $members, self::keyStorage(self::STORED_KEY)));
+    }
+
+    public function testRememberKeyStillAcceptsAKeyObject(): void
+    {
+        $key = \XoopsUserUtility::rememberKey(self::storedKey(self::STORED_KEY));
+
+        $this->assertInstanceOf(\Xmf\Key\KeyAbstract::class, $key);
+        $this->assertSame(self::STORED_KEY, $key->getSigning());
+        $this->assertIsArray(\XoopsUserUtility::rememberedUser(self::token(), self::members(self::account()), self::storedKey(self::STORED_KEY)));
+        // 2.7.4 and 2.7.4.1 named the parameter $stored.
+        $this->assertSame(self::STORED_KEY, \XoopsUserUtility::rememberKey(stored: self::storedKey(self::STORED_KEY))?->getSigning());
+        $this->assertIsArray(\XoopsUserUtility::rememberedUser(self::token(), self::members(self::account()), stored: self::storedKey(self::STORED_KEY)));
+    }
+
+    /**
+     * A key object is checked as in 2.7.4.1: bytes that are not a key are
+     * refused, and nothing it prints reaches the page; it is not replaced.
+     */
+    public function testRememberKeyRefusesADamagedKeyObjectWithoutReplacingIt(): void
+    {
+        $storage = self::keyStorage('1');
+        [$snapshot, $warnings] = self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey(new \Xmf\Key\Basic($storage, 'rememberme')));
+
+        $this->assertNull($snapshot);
+        $this->assertSame('1', $storage->fetch('rememberme'), 'not replaced');
+        $this->assertCount(1, $warnings);
+        $this->assertSame(E_USER_WARNING, $warnings[0][0]);
+
+        $printing = new class (self::keyStorage(self::STORED_KEY), 'rememberme') extends \Xmf\Key\Basic {
+            public function getSigning()
+            {
+                echo 'leaked';
+
+                return parent::getSigning();
+            }
+        };
+        ob_start();
+        $key = \XoopsUserUtility::rememberKey($printing);
+        $this->assertSame('', ob_get_clean());
+        $this->assertSame(self::STORED_KEY, $key?->getSigning());
+    }
+
+    /**
+     * A key that failed to read once and reads well on the second look is
+     * kept, not overwritten.
+     */
+    public function testRememberKeyKeepsAKeyThatReadsWellOnTheSecondLook(): void
+    {
+        $storage = new class extends \Xmf\Key\ArrayStorage {
+            public int $reads = 0;
+            public array $saved = [];
+
+            public function exists($name)
+            {
+                return true;
+            }
+
+            public function fetch($name)
+            {
+                echo 'leaked';
+
+                return 1 === ++$this->reads ? false : 'b7e2c1d9a4f06e3b8d5a2c9f1e4b7d0a3c6f9e2b5d8a1c4f7e0b3d6a9c2f5e8b';
+            }
+
+            public function save($name, $data)
+            {
+                $this->saved[] = $data;
+
+                return true;
+            }
+        };
+        ob_start();
+        self::withRecordedWarnings(static fn () => \XoopsUserUtility::rememberKey($storage));
+        $this->assertSame('', ob_get_clean(), 'neither read prints into the page');
+
+        $this->assertSame(2, $storage->reads);
+        $this->assertSame([], $storage->saved);
+    }
+
+    /** A lookupUser() the utility may not call does not stand in for getUser(). */
+    public function testRememberedUserFallsBackToGetUserWhenLookupUserIsNotPublic(): void
+    {
+        $members = new class (self::account()) {
+            public function __construct(private \XoopsUser $user)
+            {
+            }
+
+            public function getUser(int $uid): \XoopsUser
+            {
+                return $this->user;
+            }
+
+            private function lookupUser(int $uid): never
+            {
+                throw new \LogicException('not callable from outside');
+            }
+        };
+
+        $this->assertIsArray(\XoopsUserUtility::rememberedUser(self::token(), $members, self::keyStorage(self::STORED_KEY)));
+    }
+
     public function testRememberCookieNameIsEmptyWhenTheFeatureIsOff(): void
     {
+        $had   = array_key_exists('xoopsConfig', $GLOBALS);
         $saved = $GLOBALS['xoopsConfig'] ?? null;
         try {
             foreach (['' => '', '0' => '', 'xoops_user' => 'xoops_user'] as $setting => $name) {
@@ -1006,7 +1183,7 @@ class XoopsUserUtilityTest extends TestCase
             unset($GLOBALS['xoopsConfig']['usercookie']);
             $this->assertSame('', \XoopsUserUtility::rememberCookieName());
         } finally {
-            $GLOBALS['xoopsConfig'] = $saved;
+            self::restoreGlobal('xoopsConfig', $had, $saved);
         }
     }
 
@@ -1029,6 +1206,7 @@ class XoopsUserUtilityTest extends TestCase
             eval('namespace ' . $ns . ";\n" . substr($source, strlen('<?php')));
         }
         $class = $ns . '\\XoopsUserUtility';
+        $had   = array_key_exists('xoopsConfig', $GLOBALS);
         $saved = $GLOBALS['xoopsConfig'] ?? null;
         try {
             foreach (['', '0'] as $off) {
@@ -1046,8 +1224,20 @@ class XoopsUserUtilityTest extends TestCase
                 ['xoops_user', null, true, '/', '', true, true],
             ], $GLOBALS['clearCookieCalls']);
         } finally {
-            $GLOBALS['xoopsConfig'] = $saved;
+            self::restoreGlobal('xoopsConfig', $had, $saved);
             unset($GLOBALS['clearCookieCalls']);
+        }
+    }
+
+    /**
+     * Put a global back as it was: its value, or absent.
+     */
+    private static function restoreGlobal(string $name, bool $had, mixed $saved): void
+    {
+        if ($had) {
+            $GLOBALS[$name] = $saved;
+        } else {
+            unset($GLOBALS[$name]);
         }
     }
 

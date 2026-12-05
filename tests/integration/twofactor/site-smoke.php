@@ -44,6 +44,15 @@ try {
     $page = $site->request('/user.php', $cookies);
     siteCheck(str_contains($page['body'], 'uname'), 'Installed login page did not render: ' . substr(strip_tags($page['body']), 0, 1500));
     siteCheck(str_contains(strtolower($page['headers']), 'x-content-type-options: nosniff'), 'A page was sent without X-Content-Type-Options: nosniff');
+    // A sign-in link that carries the current page wraps the form's own address on the form, one layer per visit.
+    // The form answers a wrapped target with one redirect to itself carrying the page it wraps, and renders that.
+    $guest = [];
+    $page = $site->request('/user.php?xoops_redirect=/user.php?xoops_redirect=/user.php?xoops_redirect=/index.php', $guest);
+    siteCheck($page['status'] === 302 && $page['location'] === $site->url . '/user.php?xoops_redirect=%2Findex.php', 'A wrapped sign-in target was not unwrapped: ' . $page['headers']);
+    $page = $site->request('/user.php?xoops_redirect=%2Findex.php', $guest);
+    siteCheck($page['status'] === 200 && preg_match('/name=["\']xoops_redirect["\'][^>]*value=["\']\/index\.php["\']/', $page['body']) === 1, 'The sign-in form did not keep its unwrapped target: ' . $page['headers']);
+    $page = $site->request('/user.php?xoops_redirect=%2Fuser.php', $guest);
+    siteCheck($page['status'] === 200, 'A sign-in form whose target is the bare form was redirected: ' . $page['headers']);
     // browse.php never serves PHP source, whatever the spelling of the extension, and serves an HTML file sandboxed.
     file_put_contents($site->docroot . '/uploads/smoke-page.html', '<html><body><script>document.title = "ran"</script>smoke page</body></html>');
     file_put_contents($site->docroot . '/uploads/smoke-source.phtml', '<?php echo "smoke source";');
@@ -96,6 +105,29 @@ try {
     $page = $site->request('/user.php?op=2fa_manage', $cookies);
     siteCheck(str_contains($page['body'], 'An authenticator is enrolled'), 'Profile preload hijacked core management');
     echo "PASS: Profile enabled route and core preload exemption\n";
+    // With the profile module active, user.php hands every sign-in to the profile form (a relative Location),
+    // which answers the wrapped target with one redirect to itself carrying the page it wraps. The chain is
+    // followed up to that address only: the profile templates are not installed here, so the form cannot render.
+    $guest = [];
+    $path = '/user.php?xoops_redirect=/modules/profile/user.php?xoops_redirect=/modules/profile/user.php?xoops_redirect=/index.php';
+    $profileForm = '/modules/profile/user.php?xoops_redirect=%2Findex.php';
+    $chain = [];
+    for ($hops = 0; $hops < 4 && $path !== $profileForm; $hops++) {
+        $page = $site->request($path, $guest);
+        $chain[] = $page['status'] . ' ' . $path;
+        $location = (string) $page['location'];
+        if ($page['status'] !== 302 || $location === '') {
+            break;
+        }
+        $path = str_starts_with($location, $site->url) ? substr($location, strlen($site->url)) : '/' . ltrim((string) preg_replace('#^\./#', '', $location), '/');
+    }
+    siteCheck($path === $profileForm && $hops === 2, 'The profile sign-in form did not unwrap its target in two hops: ' . implode(' -> ', $chain) . ' -> ' . $path);
+    // from=profile exempts core user.php from the profile preload; the redirect keeps it, and the core form renders.
+    $page = $site->request('/user.php?from=profile&xoops_redirect=%2Fuser.php%3Fxoops_redirect%3D%2Findex.php', $guest);
+    siteCheck($page['status'] === 302 && $page['location'] === $site->url . '/user.php?xoops_redirect=%2Findex.php&from=profile', 'The core redirect dropped from=profile: ' . $page['headers']);
+    $page = $site->request('/user.php?xoops_redirect=%2Findex.php&from=profile', $guest);
+    siteCheck($page['status'] === 200 && preg_match('/name=["\']xoops_redirect["\'][^>]*value=["\']\/index\.php["\']/', $page['body']) === 1, 'The core sign-in form with from=profile did not render its target: ' . $page['headers']);
+    echo "PASS: both sign-in forms unwrap a target that wraps the form\n";
     // A separate client must cross the real pending/challenge session boundary.
     $challengeCookies = [];
     $site->request('/user.php', $challengeCookies, ['op' => 'login', 'uname' => 'smokeadmin', 'pass' => 'test-password-only']);

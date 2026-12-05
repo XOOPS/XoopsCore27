@@ -92,21 +92,21 @@ if ($op === '2fa') {
 }
 
 if ($op === 'logout') {
-    $message = '';
-    // Regenerate a new session id and destroy old session
-    $GLOBALS['sess_handler']->regenerate_id(true);
-    $_SESSION = [];
-    xoops_load('XoopsUserUtility');
-    XoopsUserUtility::clearRememberCookie();
-    // clear entry from online users table
-    if (is_object($GLOBALS['xoopsUser'])) {
-        /** @var XoopsOnlineHandler $online_handler */
-        $online_handler = xoops_getHandler('online');
-        $online_handler->destroy($GLOBALS['xoopsUser']->getVar('uid'));
+    // Only a POST with a valid token in its body ends the session. A
+    // user.php?op=logout link, as themes and blocks emit, shows a confirmation
+    // form; a visitor with no session to end is sent to the home page.
+    require_once $GLOBALS['xoops']->path('include/logout.php');
+    if (!xoops_logout_has_session()) {
+        header('Location: ' . XOOPS_URL . '/');
+        exit();
     }
-    $xoopsPreload->triggerEvent('core.behavior.user.logout');
-    $message = _US_LOGGEDOUT . '<br>' . _US_THANKYOUFORVISIT;
-    redirect_header(XOOPS_URL . '/', 1, $message);
+    if (!xoops_logout_request_is_confirmed()) {
+        include $GLOBALS['xoops']->path('header.php');
+        xoops_confirm(['op' => 'logout'], 'user.php', xoops_logout_confirm_message(), _LOGOUT);
+        include $GLOBALS['xoops']->path('footer.php');
+        exit();
+    }
+    xoops_logout_perform();
 }
 
 if ($op === 'actv') {

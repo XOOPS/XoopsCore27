@@ -116,6 +116,91 @@ function authTokenForm(array $page): ?array
 }
 
 /**
+ * GETs a page and follows same-site redirects, as a browser does.
+ *
+ * @return array{0:array, 1:string} the final response and the path it came from
+ *
+ * @throws RuntimeException when the redirects do not end
+ */
+function authFollow(InstalledSite $site, array &$jar, string $path): array
+{
+    $page = $site->request($path, $jar);
+    for ($hops = 0; $page['location'] !== null; ++$hops) {
+        authCheck($hops < 3, 'Redirects did not end: ' . $page['location']);
+        $path = authResolve($site, $path, $page['location']);
+        $page = $site->request($path, $jar);
+    }
+
+    return [$page, $path];
+}
+
+/**
+ * A path with the given fields added to its query string.
+ *
+ * @param array<string,string> $fields
+ */
+function authWithQuery(string $path, array $fields): string
+{
+    return $path . (str_contains($path, '?') ? '&' : '?') . http_build_query($fields);
+}
+
+/**
+ * Signs a remembered jar out through a sign-out link, requiring that only the
+ * confirmation form's POST, with the token in its body, ends the session.
+ *
+ * The same token is presented by a GET and then by a POST that carries it in
+ * its query string only. Both must leave the account signed in, and the form
+ * submitted last still works with that token: neither earlier request reached
+ * the token check, which would have used it up.
+ *
+ * @param string      $path     the sign-out link
+ * @param string|null $submitTo where the confirmation is posted; null for the form's own action
+ *
+ * @throws RuntimeException naming the route and the step that failed
+ */
+function authConfirmedSignOut(InstalledSite $site, array &$jar, string $path, string $cookieName, string $route, ?string $submitTo = null): void
+{
+    authCheck(authUid($site, $jar) === 1 && isset($jar[$cookieName]), $route . ': the client is not signed in with a remember-me cookie');
+    $sessionId = $jar['PHPSESSID'];
+
+    [$page, $at] = authFollow($site, $jar, $path);
+    $form = authTokenForm($page);
+    authCheck(($form['fields']['op'] ?? '') === 'logout' && authUid($site, $jar) === 1 && isset($jar[$cookieName]), $route . ': a plain GET did not ask for confirmation: ' . substr(strip_tags($page['body']), 0, 500));
+    $token = array_filter($form['fields'], static fn ($name) => str_starts_with($name, 'XOOPS_TOKEN'), ARRAY_FILTER_USE_KEY);
+    $tokenless = array_diff_key($form['fields'], $token);
+
+    [$page] = authFollow($site, $jar, authWithQuery($path, $token));
+    authCheck(authUid($site, $jar) === 1 && isset($jar[$cookieName]) && (authTokenForm($page)['fields']['op'] ?? '') === 'logout', $route . ': a GET carrying a valid token signed the account out');
+
+    $target = $submitTo ?? authResolve($site, $at, $form['action']);
+    $page = $site->request(authWithQuery($target, $token), $jar, $tokenless);
+    authCheck(authUid($site, $jar) === 1 && isset($jar[$cookieName]), $route . ': a POST with its token only in the query string signed the account out');
+    authCheck((authTokenForm($page)['fields']['op'] ?? '') === 'logout', $route . ': the refused confirmation did not ask again: ' . $page['headers']);
+
+    $site->request($target, $jar, $form['fields']);
+    authSignedOut($site, $jar, $sessionId, $cookieName, $route);
+}
+
+/**
+ * Fails unless a visitor following a sign-out link is sent to the home page
+ * without a confirmation form and without a security token in its session.
+ *
+ * @throws RuntimeException naming the route
+ */
+function authVisitorSignOut(InstalledSite $site, string $path, string $route): void
+{
+    $jar = [];
+    $page = $site->request($path, $jar);
+    for ($hops = 0; $page['location'] !== null && $page['location'] !== $site->url . '/'; ++$hops) {
+        authCheck($hops < 3 && authTokenForm($page) === null, $route . ': redirects did not reach the home page: ' . $page['location']);
+        $path = authResolve($site, $path, $page['location']);
+        $page = $site->request($path, $jar);
+    }
+    authCheck($page['location'] === $site->url . '/' && authTokenForm($page) === null, $route . ': a visitor was not sent to the home page: ' . $page['headers'] . "\n" . substr(strip_tags($page['body']), 0, 300));
+    authCheck(!isset($site->session($jar)['XOOPS_TOKEN_SESSION']), $route . ': a visitor was given a security token');
+}
+
+/**
  * Signs a jar out the way a browser does from a sign-out link: it follows
  * same-site redirects and, where the route asks for confirmation, submits the
  * confirmation form it rendered.
@@ -126,12 +211,7 @@ function authTokenForm(array $page): ?array
  */
 function authSignOut(InstalledSite $site, array &$jar, string $path): bool
 {
-    $page = $site->request($path, $jar);
-    for ($hops = 0; $page['location'] !== null; ++$hops) {
-        authCheck($hops < 3, 'Sign-out redirects did not end: ' . $page['location']);
-        $path = authResolve($site, $path, $page['location']);
-        $page = $site->request($path, $jar);
-    }
+    [$page, $path] = authFollow($site, $jar, $path);
     $form = authTokenForm($page);
     if ($form === null) {
         return false;
@@ -254,12 +334,16 @@ try {
     authQuiet($site, 'Malformed tokens');
     echo "PASS: a malformed remember-me cookie and upload token are refused\n";
 
-    authSignOut($site, $restored, '/user.php?op=logout');
-    authSignedOut($site, $restored, $sessionId, $cookieName, 'Core sign-out');
+    authConfirmedSignOut($site, $restored, '/user.php?op=logout', $cookieName, 'Core sign-out');
     $site->request('/user.php', $restored);
     authCheck(authUid($site, $restored) === null, 'The signed-out client was signed in again');
     authQuiet($site, 'Core sign-out');
-    echo "PASS: core sign-out with Profile off\n";
+    echo "PASS: core sign-out with Profile off ends the session only on a confirmed POST\n";
+
+    // A visitor has no session to end: no form, and no token stored for it.
+    authVisitorSignOut($site, '/user.php?op=logout', 'Core sign-out link for a visitor');
+    authQuiet($site, 'Core sign-out link for a visitor');
+    echo "PASS: a visitor following the core sign-out link goes home\n";
 
     // Nothing of an anonymous session survives a restore into it.
     $stale = [];
@@ -328,29 +412,26 @@ try {
     $profile = [];
     $response = authSignIn($site, $profile, true, '/modules/profile/user.php');
     authCheck(authUid($site, $profile) === 1 && isset($profile[$cookieName]), 'Sign-in through Profile with "remember me" failed: ' . $response['headers']);
-    $sessionId = $profile['PHPSESSID'];
-    $page = $site->request('/modules/profile/user.php?op=logout', $profile);
-    $form = authTokenForm($page);
-    authCheck($form !== null && authUid($site, $profile) === 1, 'Profile sign-out did not ask for confirmation: ' . substr(strip_tags($page['body']), 0, 500));
-    $tokenless = array_filter($form['fields'], static fn ($name) => !str_starts_with($name, 'XOOPS_TOKEN'), ARRAY_FILTER_USE_KEY);
-    $page = $site->request('/modules/profile/user.php', $profile, $tokenless);
-    authCheck(authUid($site, $profile) === 1 && isset($profile[$cookieName]), 'A confirmation without its token signed the account out');
-    $form = authTokenForm($page);
-    authCheck($form !== null, 'The refused confirmation did not ask again');
-    $site->request(authResolve($site, '/modules/profile/user.php', $form['action']), $profile, $form['fields']);
-    authSignedOut($site, $profile, $sessionId, $cookieName, 'The confirmed Profile sign-out');
+    authConfirmedSignOut($site, $profile, '/modules/profile/user.php?op=logout', $cookieName, 'Profile sign-out');
     authQuiet($site, 'Profile sign-out');
-    echo "PASS: Profile sign-in, and sign-out whose confirmation token round-trips\n";
+    echo "PASS: Profile sign-in, and sign-out that ends the session only on a confirmed POST\n";
 
     $core = [];
     authSignIn($site, $core, true);
-    authCheck(authUid($site, $core) === 1 && isset($core[$cookieName]), 'Core sign-in with Profile on failed');
-    $sessionId = $core['PHPSESSID'];
     // Profile redirects the core link to its own route, which asks for confirmation.
-    authCheck(authSignOut($site, $core, '/user.php?op=logout'), 'With Profile on, the core sign-out link did not reach a confirmation');
-    authSignedOut($site, $core, $sessionId, $cookieName, 'Core sign-out link with Profile on');
+    authConfirmedSignOut($site, $core, '/user.php?op=logout', $cookieName, 'Core sign-out link with Profile on');
+    // A theme's own form may post the confirmation to core user.php. Profile
+    // must not redirect that POST: the redirect would drop its body and token.
+    $themed = [];
+    authSignIn($site, $themed, true);
+    authConfirmedSignOut($site, $themed, '/user.php?op=logout', $cookieName, 'Confirmation posted to core user.php with Profile on', '/user.php');
     authQuiet($site, 'Core sign-out with Profile on');
-    echo "PASS: core sign-out link with Profile on\n";
+    echo "PASS: core sign-out link, and a confirmation posted to core user.php, with Profile on\n";
+
+    authVisitorSignOut($site, '/user.php?op=logout', 'Core sign-out link for a visitor with Profile on');
+    authVisitorSignOut($site, '/modules/profile/user.php?op=logout', 'Profile sign-out link for a visitor');
+    authQuiet($site, 'Sign-out links for a visitor with Profile on');
+    echo "PASS: a visitor following either sign-out link with Profile on goes home\n";
 
     // Remember-me disabled: the cookie name is empty, and setcookie() refuses an empty name.
     $site->db()->execute_query("UPDATE `{$site->prefix}_config` SET conf_value='' WHERE conf_modid=0 AND conf_name='usercookie'");
@@ -363,7 +444,7 @@ try {
     $leftover = [$cookieName => $fresh[$cookieName]];
     $response = $site->request('/user.php', $leftover);
     authCheck(authUid($site, $leftover) === null && authCookies($response, $cookieName) === [] && ($leftover[$cookieName] ?? null) === $fresh[$cookieName], 'With remember-me disabled, an old cookie signed in or was touched: ' . $response['headers']);
-    authSignOut($site, $off, '/user.php?op=logout');
+    authCheck(authSignOut($site, $off, '/user.php?op=logout'), 'With remember-me disabled, sign-out did not ask for confirmation');
     authCheck(authUid($site, $off) === null && authUid($site, ['PHPSESSID' => $sessionId]) === null, 'With remember-me disabled, sign-out did not end the session');
     authQuiet($site, 'Remember-me disabled');
     echo "PASS: sign-in, an old cookie and sign-out with remember-me disabled\n";

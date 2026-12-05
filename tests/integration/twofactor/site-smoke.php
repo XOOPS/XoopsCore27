@@ -105,6 +105,19 @@ try {
     $challenge = $site->request('/user.php?op=2fa', $challengeCookies, $site->token($challenge) + ['xoops_2fa' => '1', 'recovery' => $codes[0]]);
     $page = $site->request('/user.php?op=2fa_manage', $challengeCookies);
     siteCheck(str_contains($page['body'], 'An authenticator is enrolled'), 'Separate real HTTP recovery challenge failed');
+    // A visitor with a pending challenge may sign out to abandon it, on the
+    // Profile route and with the confirmation posted to core user.php.
+    foreach (['/modules/profile/user.php', '/user.php'] as $logoutTarget) {
+        $abandon = [];
+        $site->request('/user.php', $abandon, ['op' => 'login', 'uname' => 'smokeadmin', 'pass' => 'test-password-only']);
+        siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), 'Password step did not leave a pending challenge');
+        $page = $site->request('/modules/profile/user.php?op=logout', $abandon);
+        $site->request($logoutTarget, $abandon, $site->token($page) + ['op' => 'logout']);
+        // The emptied session may not be stored at all.
+        $session = $site->session($abandon) ?? [];
+        siteCheck(!isset($session['xoops2faPending']) && !isset($session['xoopsUserId']), "Sign-out through $logoutTarget did not abandon the pending challenge");
+    }
+    echo "PASS: sign-out abandons a pending challenge\n";
     $db->query("UPDATE `{$prefix}_config` SET conf_value='1' WHERE conf_name='closesite'");
     $closedCookies = [];
     $site->request('/user.php', $closedCookies, ['xoops_login' => '1', 'uname' => 'smokeadmin', 'pass' => 'test-password-only']);

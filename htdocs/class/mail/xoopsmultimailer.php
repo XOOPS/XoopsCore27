@@ -30,7 +30,7 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 use Xmf\Mail\SendmailRunner;
 use PHPMailer\PHPMailer\PHPMailer;
 
-// bridge class for PhpMailer 6.x PHPMailer\PHPMailer\Exception
+// bridge class for PHPMailer 7.x PHPMailer\PHPMailer\Exception
 
 /**
  * load the base class
@@ -219,9 +219,10 @@ class XoopsMultiMailer extends PHPMailer
         $xoopsLanguage = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) ($GLOBALS['xoopsConfig']['language'] ?? 'english'));
         if (file_exists(XOOPS_ROOT_PATH . '/language/' . $xoopsLanguage . '/phpmailer.php')) {
             include XOOPS_ROOT_PATH . '/language/' . $xoopsLanguage . '/phpmailer.php';
-            $this->language = $PHPMAILER_LANG;
+            // PHPMailer 7 keeps its messages in a static table.
+            static::$language = $PHPMAILER_LANG;
         } else {
-            $this->setLanguage('en', XOOPS_ROOT_PATH . '/class/mail/phpmailer/language/');
+            static::setLanguage('en');
         }
         //$this->pluginDir = XOOPS_ROOT_PATH . '/class/mail/phpmailer/';
     }

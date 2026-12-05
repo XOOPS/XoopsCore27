@@ -74,7 +74,26 @@ if (function_exists('mb_http_output')) {
     mb_http_output('pass');
 }
 
-$xoopsOption['nocommon'] = true;
+// A XOOPS image (?id=) is served only to visitors whose groups may see its
+// category, so that request loads the session and the signed-in user; a plain
+// file (?url= or ?src=) keeps the light bootstrap. The id is read once, the way
+// Request::getInt() reads it (the first integer run), and only a positive one
+// selects a XOOPS image, so the bootstrap, the source and the cache key agree.
+// Xmf\Request is not loaded before mainfile.php; filter_input() gives false for an array.
+$requestedImageId = 0;
+$rawImageId       = filter_input(INPUT_GET, 'id');
+if (is_string($rawImageId) && preg_match('/-?\d+/', $rawImageId, $idMatch) === 1) {
+    $requestedImageId = max(0, (int) $idMatch[0]);
+}
+$loadVisitor = $requestedImageId > 0;
+if (!$loadVisitor) {
+    $xoopsOption['nocommon'] = true;
+} else {
+    // Every image of a page is a request of its own: keep them out of
+    // Protector's flood and crawler counts, as before image.php loaded the
+    // session. Protector's other checks still run.
+    define('PROTECTOR_SKIP_DOS_CHECK', 1);
+}
 require_once __DIR__ . '/mainfile.php';
 
 include_once __DIR__ . '/include/defines.php';
@@ -90,6 +109,18 @@ XoopsLoad::load('xoopslogger');
 $xoopsLogger = XoopsLogger::getInstance();
 $xoopsLogger->startTime();
 error_reporting(0);
+if ($loadVisitor) {
+    // The response is image bytes: no debug output appended by the logger,
+    // and no output buffer (logger, gzip, Protector) wrapped around them.
+    $xoopsLogger->activated = false;
+    while (ob_get_level() > 0 && ob_end_clean()) {
+        // discard
+    }
+    // Until the visitor may see the image, nothing keeps the response (not
+    // whatever session.cache_limiter sent, which may be "public").
+    header('Cache-Control: private, no-store');
+}
+$cacheControl = 'max-age=31536000';
 
 /**
  * @param $etag
@@ -302,7 +333,7 @@ function imageFilenameCheck($imageUrl)
  * Get image
  */
 // Get id (Xoops image) or url or src (standard image)
-$imageId = Request::getInt('id', 0, 'GET');
+$imageId = $requestedImageId;
 $imageUrl = Request::getUrl('url', Request::getString('src', '', 'GET'), 'GET');
 
 // Source-image guards: reject oversized inputs BEFORE decoding so a crafted
@@ -329,6 +360,32 @@ if (!empty($imageId)) {
     if (!$imgcat = $imgcatHandler->get($imgcatId)) {
         // No Image category
         exitBlankImage();
+    }
+    // Serve the image only if the visitor's groups may read its category, or
+    // manage images. Without a loaded session the visitor is anonymous.
+    include_once __DIR__ . '/modules/system/constants.php';
+    $visitorGroups = [XOOPS_GROUP_ANONYMOUS];
+    if ($loadVisitor && isset($GLOBALS['xoopsUser']) && $GLOBALS['xoopsUser'] instanceof XoopsUser) {
+        $visitorGroups = $GLOBALS['xoopsUser']->getGroups();
+    }
+    /** @var XoopsGroupPermHandler $gpermHandler */
+    $gpermHandler = xoops_getHandler('groupperm');
+    if (!$gpermHandler->checkRight('imgcat_read', (int) $imgcatId, $visitorGroups)
+        && !$gpermHandler->checkRight('system_admin', XOOPS_SYSTEM_IMAGE, $visitorGroups)) {
+        exitBlankImage();
+    }
+    // The session sent no-cache headers. Only the visitor's browser may keep
+    // the image, since the response can carry the session cookie. An image
+    // Anonymous may not read is checked again on each use (a 304 when it is
+    // unchanged), so a sign-out or a removed right takes effect.
+    $cacheControl = $gpermHandler->checkRight('imgcat_read', (int) $imgcatId, [XOOPS_GROUP_ANONYMOUS])
+        ? 'private, max-age=31536000' : 'private, no-cache';
+    if (!Request::hasVar('nocache', 'GET') && !Request::hasVar('nobrowsercache', 'GET')) {
+        header('Cache-Control: ' . $cacheControl);
+        header_remove('Pragma');
+    } else {
+        // Not whatever session.cache_limiter would send, which may be "public".
+        header('Cache-Control: private, no-store');
     }
     // Get image data
     $imageFilename = $image->getVar('image_name'); // image filename
@@ -819,14 +876,13 @@ header('HTTP/1.1 200 OK');
 // if image is cacheable
 if (!Request::hasVar('nocache', 'GET') && !Request::hasVar('nobrowsercache', 'GET')) {
     header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $imageCreatedTime) . 'GMT');
-    header('Cache-control: max-age=31536000');
+    header('Cache-Control: ' . $cacheControl);
     header('Expires: ' . gmdate('D, d M Y H:i:s', time() + 31536000) . 'GMT');
 } else {
     // "Kill" the browser cache
     header('Expires: Mon, 26 Jul 1997 05:00:00 GMT'); // past date
     header('Last-Modified: ' . gmdate('D, d M Y H:i:s') . ' GMT'); // always modified
-    header('Cache-Control: no-store, no-cache, must-revalidate'); // HTTP/1.1
-    header('Cache-Control: post-check=0, pre-check=0', false);
+    header('Cache-Control: private, no-store'); // HTTP/1.1
     header('Pragma: no-cache'); // HTTP/1.0
 }
 header("Content-type: {$imageMimetype}");

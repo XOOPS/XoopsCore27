@@ -13,6 +13,7 @@
  *  - xoops_isLocalUrl()        — strict same-origin check (scheme/host/port) for redirects
  *  - xoops_validateLocalRedirect() — full same-site redirect policy (origin + base path)
  *  - xoops_postLoginRedirectUrl()  — the absolute URL to send a user to after login
+ *  - xoops_unwrapLoginRedirect()   — a sign-in target without the sign-in forms that wrap it
  *  - xoops_rebuildQueryString() — parse-and-re-emit a query string for safe reflection
  *  - xoops_groupCacheKey()     — unguessable cache-id segment for a group set
  *
@@ -592,6 +593,78 @@ if (!function_exists('xoops_postLoginRedirectUrl')) {
 
         return strtolower((string) ($base['scheme'] ?? 'http')) . '://' . (string) ($base['host'] ?? '')
             . (isset($base['port']) ? ':' . (int) $base['port'] : '') . $target;
+    }
+}
+
+if (!function_exists('xoops_unwrapLoginRedirect')) {
+    /**
+     * The page a sign-in returns to, with every sign-in form that wraps it removed.
+     *
+     * A link to the sign-in form that carries the current page as
+     * xoops_redirect wraps the form's own address when it is shown on the
+     * form, one layer per visit:
+     * user.php?xoops_redirect=/modules/profile/user.php?xoops_redirect=/... .
+     * That gives a crawler an endless supply of distinct addresses, each one a
+     * full page build. A target that is the sign-in form (user.php or
+     * modules/profile/user.php at the site root, its op absent or 'main') and
+     * carries a non-empty xoops_redirect of its own is replaced by that
+     * target, until what is left is not such a form. A form without a target
+     * of its own is kept: it is where the visitor was, as when an empty
+     * sign-in is sent back to user.php?xoops_redirect=%2Fuser.php.
+     *
+     * An absolute target is a form only on this site's origin. Each inner
+     * target is cleaned as Xmf\Request::getUrl() cleans the outer one, so the
+     * result is exactly what a request carrying it reads back: a redirect to
+     * the form with the result never needs a second one. Each pass reads the
+     * inner target out of the outer one's query and cleaning only shortens
+     * it, so the value gets shorter on every pass and the loop ends. The
+     * result is not validated: the caller still applies
+     * xoops_validateLocalRedirect() or xoops_postLoginRedirectUrl().
+     *
+     * @param string      $redirect xoops_redirect value as Xmf\Request::getUrl() returns it
+     * @param string|null $baseUrl  authoritative base URL; defaults to XOOPS_URL
+     * @return string the target without the forms that wrapped it
+     */
+    function xoops_unwrapLoginRedirect(string $redirect, ?string $baseUrl = null): string
+    {
+        $baseUrl  = (string) ($baseUrl ?? (defined('XOOPS_URL') ? XOOPS_URL : ''));
+        $basePath = rtrim((string) parse_url($baseUrl, PHP_URL_PATH), '/');
+        // A root-relative target given without the base path of a subdirectory
+        // install counts too, as xoops_postLoginRedirectUrl() reads it so.
+        $forms = array_unique([
+            $basePath . '/user.php',
+            $basePath . '/modules/profile/user.php',
+            '/user.php',
+            '/modules/profile/user.php',
+        ]);
+
+        while (true) {
+            $plain = xoops_normalizeUrlSeparators(html_entity_decode($redirect, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $parts = parse_url($plain);
+            if (!is_array($parts) || !in_array($parts['path'] ?? '', $forms, true)
+                || ((isset($parts['scheme']) || isset($parts['host'])) && '' === xoops_validateLocalRedirect($plain, $baseUrl))
+            ) {
+                return $redirect;
+            }
+            // Read pair by pair, as PHP reads a query (the last value wins),
+            // rather than with parse_str(), which warns and stops at max_input_vars.
+            $op    = 'main';
+            $inner = '';
+            foreach (explode('&', $parts['query'] ?? '') as $pair) {
+                [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
+                $name = urldecode($name);
+                if ('op' === $name) {
+                    $op = urldecode($value);
+                } elseif ('xoops_redirect' === $name) {
+                    $inner = urldecode($value);
+                }
+            }
+            $inner = (string) \Xmf\FilterInput::clean($inner, 'WEBURL');
+            if ('main' !== $op || '' === $inner) {
+                return $redirect;
+            }
+            $redirect = $inner;
+        }
     }
 }
 

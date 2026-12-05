@@ -28,6 +28,17 @@ $op = Request::getString('op', 'main');
 
 if ($op === 'main') {
     if (!is_object($GLOBALS['xoopsUser'])) {
+        // A sign-in link that carries the current page wraps this form's own
+        // address when it is shown here, one layer per visit, so a crawler
+        // finds a new address on every visit. A wrapped target is answered
+        // with one redirect to this form carrying the page it wraps.
+        require_once XOOPS_ROOT_PATH . '/include/file_safety.php';
+        $loginRequested = Request::getUrl('xoops_redirect', '', 'GET');
+        $loginTarget    = xoops_unwrapLoginRedirect($loginRequested);
+        if ($loginTarget !== $loginRequested) {
+            header('Location: ' . XOOPS_URL . '/modules/profile/user.php?xoops_redirect=' . rawurlencode($loginTarget));
+            exit();
+        }
         $GLOBALS['xoopsOption']['template_main'] = 'profile_userform.tpl';
         include $GLOBALS['xoops']->path('header.php');
         $GLOBALS['xoopsTpl']->assign('lang_login', _LOGIN);

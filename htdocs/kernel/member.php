@@ -207,6 +207,9 @@ class XoopsMemberHandler
             return false;
         }
         $user = $this->userHandler->create(false);
+        if (!($user instanceof XoopsUser)) {
+            return null;
+        }
         $user->assignVars($row);
 
         return $this->membersWorkingList[$id] = $user;

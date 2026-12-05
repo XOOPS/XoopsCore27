@@ -159,7 +159,30 @@ function authQuiet(InstalledSite $site, string $step): void
  */
 function authIssued(array $response, string $name): array
 {
-    return array_values(array_filter($response['cookies'], static fn ($cookie) => $cookie['name'] === $name && !$cookie['deleted']));
+    return array_values(array_filter(authCookies($response, $name), static fn ($cookie) => !$cookie['deleted']));
+}
+
+/**
+ * Waits until a server with OPcache can tell the key file changed.
+ *
+ * This run changes the key file behind the server's back, as an
+ * administrator would. InstalledSite starts the server with OPcache checking
+ * timestamps on every request, and a timestamp counts whole seconds, so one
+ * second is enough.
+ */
+function authAfterKeyFileChange(): void
+{
+    sleep(1);
+}
+
+/**
+ * Every cookie of that name the response set, stored or deleted.
+ *
+ * @return list<array{name:string, value:string, deleted:bool, expires:?int, path:string, line:string}>
+ */
+function authCookies(array $response, string $name): array
+{
+    return array_values(array_filter($response['cookies'], static fn ($cookie) => $cookie['name'] === $name));
 }
 
 /**
@@ -209,6 +232,8 @@ try {
     $restored = [$cookieName => $remembered[$cookieName]];
     $response = $site->request('/user.php', $restored);
     authCheck(authUid($site, $restored) === 1 && isset($restored['PHPSESSID']) && $restored['PHPSESSID'] !== $remembered['PHPSESSID'], 'The remember-me cookie did not restore a session of its own: ' . $response['headers']);
+    // Not renewed: the cookie expires 30 days after the password sign-in.
+    authCheck(authCookies($response, $cookieName) === [] && $restored[$cookieName] === $remembered[$cookieName], 'The restore renewed or removed the remember-me cookie: ' . $response['headers']);
     $sessionId = $restored['PHPSESSID'];
     $response = $site->request('/user.php', $restored);
     authCheck(authUid($site, $restored) === 1 && $restored['PHPSESSID'] === $sessionId, 'The restored session did not hold on the next request: ' . $response['headers']);
@@ -235,6 +260,69 @@ try {
     authCheck(authUid($site, $restored) === null, 'The signed-out client was signed in again');
     authQuiet($site, 'Core sign-out');
     echo "PASS: core sign-out with Profile off\n";
+
+    // Nothing of an anonymous session survives a restore into it.
+    $stale = [];
+    $site->request('/user.php', $stale);
+    $anonymousId = $stale['PHPSESSID'] ?? '';
+    $data = $site->session($stale);
+    authCheck(is_array($data) && authUid($site, $stale) === null, 'The visit did not open an anonymous session');
+    $data['authStaleMarker'] = 'anonymous';
+    $site->db()->execute_query("UPDATE `{$site->prefix}_session` SET sess_data=? WHERE sess_id=?", [serialize($data), $anonymousId]);
+    $stale[$cookieName] = $remembered[$cookieName];
+    $response = $site->request('/user.php', $stale);
+    $data = $site->session($stale);
+    authCheck(authUid($site, $stale) === 1 && $stale['PHPSESSID'] !== $anonymousId, 'The restore did not move the anonymous session to a new ID: ' . $response['headers']);
+    authCheck(!array_key_exists('authStaleMarker', $data) && authUid($site, ['PHPSESSID' => $anonymousId]) === null, 'The restore kept data of the anonymous session: ' . implode(', ', array_keys($data)));
+    authQuiet($site, 'The restore into an anonymous session');
+    echo "PASS: a restore starts from an empty session\n";
+
+    $tampered = [$cookieName => $remembered[$cookieName] . 'x'];
+    $response = $site->request('/user.php', $tampered);
+    authCheck(authUid($site, $tampered) === null && !isset($tampered[$cookieName]), 'A tampered remember-me cookie was not refused and removed: ' . $response['headers']);
+    authQuiet($site, 'The tampered cookie');
+    echo "PASS: a tampered remember-me cookie is removed\n";
+
+    // A key that cannot be read refuses nobody: the cookie waits for it.
+    $keyFiles = glob($site->temp . '/data/data/*-key-rememberme.php');
+    authCheck(count($keyFiles) === 1, 'Expected one remember-me key file: ' . implode(', ', $keyFiles));
+    $keyFile = $keyFiles[0];
+    $keyBytes = (string) file_get_contents($keyFile);
+    unlink($keyFile);
+    mkdir($keyFile);
+    authAfterKeyFileChange();
+    $waiting = [$cookieName => $remembered[$cookieName]];
+    $response = $site->request('/user.php', $waiting);
+    authCheck(authUid($site, $waiting) === null && ($waiting[$cookieName] ?? '') === $remembered[$cookieName], 'An unreadable key removed the remember-me cookie: ' . $response['headers']);
+    $problems = $site->newProblems();
+    authCheck(count($problems) === 1 && str_contains($problems[0], 'Remember-me signing key: no signing bytes'), 'An unreadable key was not reported once: ' . implode(' | ', $problems));
+    rmdir($keyFile);
+    file_put_contents($keyFile, $keyBytes);
+    authAfterKeyFileChange();
+    $response = $site->request('/user.php', $waiting);
+    authCheck(authUid($site, $waiting) === 1, 'The kept cookie did not restore once the key was readable: ' . $response['headers']);
+    authQuiet($site, 'The restore after the key returned');
+    echo "PASS: an unreadable key keeps the remember-me cookie\n";
+
+    // A damaged key is replaced once; cookies signed with it are refused.
+    file_put_contents($keyFile, '');
+    // Older than opcache.file_update_protection, so a server with OPcache caches
+    // the damaged copy, and the repair must not read that copy back.
+    touch($keyFile, time() - 60);
+    authAfterKeyFileChange();
+    $damaged = [$cookieName => $remembered[$cookieName]];
+    $response = $site->request('/user.php', $damaged);
+    authCheck(authUid($site, $damaged) === null && !isset($damaged[$cookieName]), 'A cookie signed with the replaced key was not refused and removed: ' . $response['headers']);
+    $problems = $site->newProblems();
+    authCheck(count($problems) === 1 && str_contains($problems[0], 'NOTICE') && str_contains($problems[0], 'has been replaced'), 'The replaced key was not reported once: ' . implode(' | ', $problems));
+    authCheck(preg_match('/^[0-9a-f]{64,}$/D', (string) include $keyFile) === 1, 'The damaged key file was not replaced with a valid key');
+    $fresh = [];
+    authSignIn($site, $fresh, true);
+    $again = [$cookieName => $fresh[$cookieName] ?? ''];
+    $response = $site->request('/user.php', $again);
+    authCheck(authUid($site, $again) === 1, 'A cookie signed with the replacement key did not restore: ' . $response['headers']);
+    authQuiet($site, 'The replacement key');
+    echo "PASS: a damaged key is replaced once\n";
 
     $site->setModuleActive('profile', true);
     $profile = [];
@@ -263,6 +351,22 @@ try {
     authSignedOut($site, $core, $sessionId, $cookieName, 'Core sign-out link with Profile on');
     authQuiet($site, 'Core sign-out with Profile on');
     echo "PASS: core sign-out link with Profile on\n";
+
+    // Remember-me disabled: the cookie name is empty, and setcookie() refuses an empty name.
+    $site->db()->execute_query("UPDATE `{$site->prefix}_config` SET conf_value='' WHERE conf_modid=0 AND conf_name='usercookie'");
+    $site->setModuleActive('profile', false);
+    $off = [];
+    $response = authSignIn($site, $off, true);
+    authCheck(authUid($site, $off) === 1 && authCookies($response, $cookieName) === [], 'With remember-me disabled, sign-in failed or wrote a remember-me cookie: ' . $response['headers']);
+    $sessionId = $off['PHPSESSID'];
+    // A cookie that restores with remember-me on (signed with the replacement key).
+    $leftover = [$cookieName => $fresh[$cookieName]];
+    $response = $site->request('/user.php', $leftover);
+    authCheck(authUid($site, $leftover) === null && authCookies($response, $cookieName) === [] && ($leftover[$cookieName] ?? null) === $fresh[$cookieName], 'With remember-me disabled, an old cookie signed in or was touched: ' . $response['headers']);
+    authSignOut($site, $off, '/user.php?op=logout');
+    authCheck(authUid($site, $off) === null && authUid($site, ['PHPSESSID' => $sessionId]) === null, 'With remember-me disabled, sign-out did not end the session');
+    authQuiet($site, 'Remember-me disabled');
+    echo "PASS: sign-in, an old cookie and sign-out with remember-me disabled\n";
 } catch (Throwable $e) {
     $status = 1;
     fwrite(STDERR, $e->getMessage() . "\n");

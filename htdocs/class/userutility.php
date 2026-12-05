@@ -27,41 +27,131 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 class XoopsUserUtility
 {
     /**
+     * Errors held back during key storage calls: PHP's own warnings carry a
+     * full filesystem path, and the storage's warnings would report a failure
+     * that the caller reports once, after the error handler is restored.
+     */
+    private const QUIET_KEY_ERRORS = E_WARNING | E_NOTICE | E_USER_WARNING | E_USER_NOTICE;
+
+    /**
      * One snapshot of the remember-me signing key, shared by the token's
      * fingerprint claim and its signature.
      *
      * The stored key is read once; the returned key object holds those bytes in
      * memory, so handing it to both rememberFingerprint() and
      * \Xmf\Jwt\TokenFactory::build() guarantees the two never see different
-     * bytes, whatever happens to the key file between them. When no bytes can
-     * be read (the key could not be created, the file is unreadable, or the
-     * read throws: the storage includes the key file, so a corrupted one is a
-     * ParseError) an E_USER_WARNING is raised and null is returned, and the
-     * caller must issue nothing: a fingerprint keyed with '' would be an
-     * offline verifier for a legacy unsalted hash. This runs during login and
-     * session restore, so neither the read nor the report of its failure may
-     * throw.
+     * bytes, whatever happens to the key file between them.
      *
-     * @param \Xmf\Key\KeyAbstract|null $stored the stored key; null reads the
-     *                                          site's 'rememberme' key
+     * XMF writes the key as a SHA-512 hex digest, and reads a key file that is
+     * empty, cut off or otherwise damaged as no key. Stored contents that are
+     * not 64 or more lowercase hex characters cannot have signed a valid token.
+     * An intact key is read without a lock. A missing key, or a readable key
+     * file that holds no key, goes to Xmf\Key\FileStorage::replaceIfDamaged(),
+     * which checks it again under a lock and replaces it once: concurrent
+     * requests keep the one replacement where the lock can be taken, and the
+     * key then read is the one stored, which another request may have
+     * written. A lock file stays beside the key. Replacing a damaged key
+     * revokes every remember-me cookie and raises an E_USER_NOTICE; deleting
+     * the key file likewise revokes them, and a new key is created on next use
+     * without a notice. (With OPcache timestamp validation off, a key file
+     * deleted by hand still serves its cached copy until OPcache is reset.)
+     * A key file that cannot be read (a folder in its place,
+     * a file PHP may not read) is not taken for a damaged one, and one that
+     * cannot be written (a read-only file) keeps its access mode: neither is
+     * replaced. Other key storage (tests pass an Xmf\Key\ArrayStorage) gets a
+     * new key through save(), without a lock.
+     *
+     * When no usable bytes can be read (the key could not be created, the file
+     * is unreadable, the read throws, or a damaged key could not be replaced)
+     * an E_USER_WARNING is raised and null is returned, and the caller must
+     * issue nothing: a fingerprint keyed with '' would be an offline verifier
+     * for a legacy unsalted hash. This runs during login and session restore,
+     * so neither the read, the repair nor the report of a failure may throw.
+     *
+     * A key object, which callers passed before 2.7.5, is still accepted: its
+     * signing bytes are read and checked as in 2.7.4.1, but a damaged key is
+     * not replaced, since the storage behind it cannot be reached.
+     *
+     * @param \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored key storage, or the key
+     *                                                itself; null for the site's own key files
      * @return \Xmf\Key\KeyAbstract|null null when no signing bytes are available
      */
-    public static function rememberKey(?\Xmf\Key\KeyAbstract $stored = null): ?\Xmf\Key\KeyAbstract
+    public static function rememberKey(\Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored = null): ?\Xmf\Key\KeyAbstract
     {
-        try {
-            $stored  = $stored ?? \Xmf\Jwt\KeyFactory::build('rememberme');
-            $signing = (string) $stored->getSigning();
-        } catch (\Throwable $e) {
-            // Class and location only: the message can carry a filesystem path.
-            self::warnRememberKey(sprintf('%s at %s:%d', get_class($e), basename($e->getFile()), $e->getLine()));
+        if ($stored instanceof \Xmf\Key\KeyAbstract) {
+            $signing = self::readRememberSigning(static fn (): mixed => $stored->getSigning());
+            if ($signing instanceof \Throwable) {
+                self::warnRememberKey(self::describeRememberKeyFailure($signing));
+
+                return null;
+            }
+            if (false === $signing) {
+                self::warnRememberKey('the stored key is damaged or empty');
+
+                return null;
+            }
+
+            return self::rememberKeySnapshot($signing);
+        }
+        $storage = $stored;
+        if (null === $storage) {
+            set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
+            try {
+                $storage = new \Xmf\Key\FileStorage();
+            } catch (\Throwable $e) {
+                $storage = $e;
+            } finally {
+                restore_error_handler();
+            }
+            if ($storage instanceof \Throwable) {
+                self::warnRememberKey(self::describeRememberKeyFailure($storage));
+
+                return null;
+            }
+        }
+
+        $read     = static fn (): mixed => $storage->fetch('rememberme');
+        $signing  = self::readRememberSigning($read);
+        $state    = null;
+        $replaced = false;
+        if (false === $signing) {
+            $state = self::rememberKeyState($storage);
+            if ('unreadable' !== $state) {
+                $replaced = self::replaceRememberKey($storage);
+                $signing  = self::readRememberSigning($read);
+                // The write revoked every cookie, whether or not the key reads back now.
+                if ('damaged' === $state && true === $replaced) {
+                    self::warnRememberKey('the stored key was damaged and has been replaced', E_USER_NOTICE);
+                }
+                if (false === $signing && $replaced instanceof \Throwable) {
+                    $signing = $replaced; // no key, and generating or storing one threw
+                }
+            }
+        }
+        if ($signing instanceof \Throwable) {
+            self::warnRememberKey(self::describeRememberKeyFailure($signing));
 
             return null;
         }
-        if ('' === $signing) {
-            self::warnRememberKey('no signing bytes in key storage');
+        if (!is_string($signing)) {
+            self::warnRememberKey('damaged' === $state && true !== $replaced
+                ? 'the stored key is damaged and could not be replaced'
+                : 'no signing bytes in key storage');
 
             return null;
         }
+
+        return self::rememberKeySnapshot($signing);
+    }
+
+    /**
+     * A key that holds the given signing bytes in memory only.
+     *
+     * @param string $signing the signing bytes
+     * @return \Xmf\Key\KeyAbstract
+     */
+    private static function rememberKeySnapshot(string $signing): \Xmf\Key\KeyAbstract
+    {
         $snapshot = new \Xmf\Key\ArrayStorage();
         $snapshot->save('rememberme', $signing);
 
@@ -69,24 +159,175 @@ class XoopsUserUtility
     }
 
     /**
-     * Report a remember-me key failure without letting the report itself fail.
+     * Read the stored signing bytes and classify the result.
+     *
+     * The storage's file calls can warn with a full filesystem path, and a
+     * storage that prints is contained, so both are kept from the page.
+     *
+     * @param callable(): mixed $read reads the signing bytes from the storage or the key
+     * @return string|false|\Throwable the signing bytes; false when no
+     *                                 well-formed key is stored; the error
+     *                                 when the read failed
+     */
+    private static function readRememberSigning(callable $read): string|false|\Throwable
+    {
+        $signing = self::readRememberBytes($read);
+        if ($signing instanceof \Throwable) {
+            return $signing;
+        }
+
+        return self::isRememberKeyBytes($signing) ? $signing : false;
+    }
+
+    /**
+     * Read from key storage with its warnings and output held back.
+     *
+     * @param callable(): mixed $read reads the signing bytes from the storage or the key
+     * @return mixed what the read returned, or what was thrown
+     */
+    private static function readRememberBytes(callable $read): mixed
+    {
+        set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
+        $level = ob_get_level();
+        ob_start();
+        try {
+            $signing = $read();
+        } catch (\Throwable $e) {
+            $signing = $e;
+        } finally {
+            try {
+                while (ob_get_level() > $level && ob_end_clean()) {
+                    // discarded
+                }
+            } catch (\Throwable $e) {
+                $signing = $e; // a buffer whose handler throws
+            } finally {
+                restore_error_handler();
+            }
+        }
+
+        return $signing;
+    }
+
+    /**
+     * What stands where no well-formed key was read.
+     *
+     * Only a key file that can be read and holds no key is damaged: a folder
+     * in its place, or a file PHP may not read, is unreadable and must not be
+     * replaced, since the key in it can be intact. Other storage reports a
+     * failed read as false (StorageInterface::fetch()), so there only stored
+     * bytes that are not a key are damaged; a key that exists but reads as
+     * false, or reads as a key on this second look, is unreadable for now.
+     *
+     * @param \Xmf\Key\StorageInterface $storage the key storage
+     * @return string 'missing', 'damaged' or 'unreadable'
+     */
+    private static function rememberKeyState(\Xmf\Key\StorageInterface $storage): string
+    {
+        set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
+        try {
+            if (!($storage instanceof \Xmf\Key\FileStorage)) {
+                if (true !== $storage->exists('rememberme')) {
+                    return 'missing';
+                }
+
+                $bytes = self::readRememberBytes(static fn (): mixed => $storage->fetch('rememberme'));
+
+                // A key that reads well now failed only for a moment: it is not replaced.
+                return is_string($bytes) && !self::isRememberKeyBytes($bytes) ? 'damaged' : 'unreadable';
+            }
+            $file = (string) (new \ReflectionMethod($storage, 'fileName'))->invoke($storage, 'rememberme');
+            clearstatcache(true, $file);
+
+            return match (true) {
+                !file_exists($file)                  => 'missing',
+                is_file($file) && is_readable($file) => 'damaged',
+                default                              => 'unreadable',
+            };
+        } catch (\Throwable) {
+            return 'unreadable';
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * Store a new key in place of a missing or damaged one.
+     *
+     * File storage replaces it under its lock and keeps a key that another
+     * request stored meanwhile, or that is intact on disk. The storage's own
+     * warnings are held back: the caller reads the key again and reports the
+     * outcome once.
+     *
+     * @param \Xmf\Key\StorageInterface $storage the key storage
+     * @return bool|\Throwable true when this call stored a new key; what was
+     *                         thrown when generating or storing it failed
+     */
+    private static function replaceRememberKey(\Xmf\Key\StorageInterface $storage): bool|\Throwable
+    {
+        set_error_handler(static fn (): bool => true, self::QUIET_KEY_ERRORS);
+        try {
+            $key = \Xmf\Random::generateKey();
+
+            return true === ($storage instanceof \Xmf\Key\FileStorage
+                ? $storage->replaceIfDamaged('rememberme', $key, self::isRememberKeyBytes(...))
+                : $storage->save('rememberme', $key));
+        } catch (\Throwable $e) {
+            return $e;
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * Whether stored key bytes have the form XMF writes: a hex digest, 64 or
+     * more lowercase hex characters.
+     *
+     * @param mixed $bytes what the key storage returned
+     * @return bool
+     */
+    private static function isRememberKeyBytes(mixed $bytes): bool
+    {
+        return is_string($bytes) && 1 === preg_match('/^[0-9a-f]{64,}$/D', $bytes);
+    }
+
+    /**
+     * Describe a key storage failure by class and location only: the message
+     * can carry a filesystem path, and so can the name of an anonymous class,
+     * which is cut at "@anonymous".
+     *
+     * @param \Throwable $failure what was thrown
+     * @return string
+     */
+    private static function describeRememberKeyFailure(\Throwable $failure): string
+    {
+        $class = get_class($failure);
+        if (str_contains($class, '@anonymous')) {
+            $class = strstr($class, '@anonymous', true) . '@anonymous';
+        }
+
+        return sprintf('%s at %s:%d', $class, basename($failure->getFile()), $failure->getLine());
+    }
+
+    /**
+     * Report a remember-me key problem without letting the report itself fail.
      *
      * A module or an error-screen provider may install an error handler that
-     * converts E_USER_WARNING into an ErrorException. Raised from inside
-     * rememberKey()'s catch block, such an exception would escape with nothing
-     * left to contain it and end the login or restore the warning was meant to
-     * explain, so the report is contained the way modules/system/preloads/core.php
-     * contains its online-tracking report.
+     * converts warnings into an ErrorException. Such an exception would end
+     * the login or restore the report was meant to explain, so the report is
+     * contained the way modules/system/preloads/core.php contains its
+     * online-tracking report.
      *
-     * @param string $detail what failed; must not carry a message or full path
+     * @param string $detail what happened; must not carry a message or full path
+     * @param int    $level  E_USER_WARNING, or E_USER_NOTICE for a replaced key
      * @return void
      */
-    private static function warnRememberKey(string $detail): void
+    private static function warnRememberKey(string $detail, int $level = E_USER_WARNING): void
     {
         try {
-            trigger_error('Remember-me signing key unavailable: ' . $detail, E_USER_WARNING);
+            trigger_error('Remember-me signing key: ' . $detail, $level);
         } catch (\Throwable $ignored) {
-            // The failure is already answered by the null return.
+            // The caller already handles the outcome.
         }
     }
 
@@ -107,6 +348,131 @@ class XoopsUserUtility
     {
         // 'n' returns the stored value as is; the default format HTML-escapes.
         return hash_hmac('sha256', 'xoops-remember-pfp:' . (string) $user->getVar('pass', 'n'), $signingKey);
+    }
+
+    /**
+     * The name of the remember-me cookie, or '' when the feature is disabled.
+     *
+     * @return string
+     */
+    public static function rememberCookieName(): string
+    {
+        $name = $GLOBALS['xoopsConfig']['usercookie'] ?? '';
+
+        // The login forms and the sign-in treat any falsy setting, '0' included, as off.
+        return (is_string($name) && '' !== $name && '0' !== $name) ? $name : '';
+    }
+
+    /**
+     * Verify and decode a remember-me token without letting a malformed one end the request.
+     *
+     * firebase/php-jwt reads header fields before it checks the signature, and
+     * some malformed headers raise a TypeError the XMF reader does not catch.
+     * Such a token is simply not a credential.
+     *
+     * @param \Xmf\Key\KeyAbstract $key   snapshot from rememberKey()
+     * @param mixed                $token raw cookie value
+     * @return object|false the verified claims, or false
+     */
+    public static function readRememberClaims(\Xmf\Key\KeyAbstract $key, mixed $token): object|false
+    {
+        if (!is_string($token) || '' === $token) {
+            return false;
+        }
+        try {
+            $claims = \Xmf\Jwt\TokenReader::fromString($key, $token);
+        } catch (\Throwable $e) {
+            // Refused without a report: a report could itself throw under a strict error handler.
+            return false;
+        }
+
+        return is_object($claims) ? $claims : false;
+    }
+
+    /**
+     * The account a remember-me cookie may sign in, before any session is touched.
+     *
+     * The token's signature and expiry are checked by the JWT reader. Then it
+     * must carry an integer uid and exp, as the issuer writes them, and a
+     * fingerprint matching the account's current password hash, and the
+     * account must exist and be active. A token issued before a password
+     * change, for a deactivated account, or with a malformed claim is refused.
+     * Its factor generation is returned for the caller's factor check; a
+     * token issued before that claim existed carries ''.
+     *
+     * @param mixed                          $token         raw cookie value
+     * @param XoopsMemberHandler             $memberHandler loads the claimed account with lookupUser(), or
+     *                                                      with getUser() on a handler without it
+     * @param \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored storage of the key to verify with,
+     *                                                      or the key itself (as before 2.7.5); null for the site's own
+     * @return array{user: XoopsUser, fgen: string}|false|null the account and its
+     *         token's factor generation; false when the cookie is refused and
+     *         should be removed; null when no signing key is available or the
+     *         account cannot be read right now, so the cookie is kept for a
+     *         later request
+     */
+    public static function rememberedUser(mixed $token, object $memberHandler, \Xmf\Key\StorageInterface|\Xmf\Key\KeyAbstract|null $stored = null): array|false|null
+    {
+        if (!is_string($token) || '' === $token) {
+            return false;
+        }
+        $key = self::rememberKey($stored);
+        if (null === $key) {
+            return null;
+        }
+        $claims = self::readRememberClaims($key, $token);
+        if (false === $claims
+            || !isset($claims->uid, $claims->exp, $claims->pfp)
+            || !is_int($claims->uid) || $claims->uid < 1 || !is_int($claims->exp) || !is_string($claims->pfp)
+        ) {
+            return false;
+        }
+        // Absent on tokens issued before the claim existed; when present, a string.
+        $fgen = property_exists($claims, 'fgen') ? $claims->fgen : '';
+        if (!is_string($fgen)) {
+            return false;
+        }
+        // lookupUser() tells a failed read (null) from a missing account (false);
+        // getUser() returns null for both, so only a throw counts as a failed read there.
+        $distinguishes = is_callable([$memberHandler, 'lookupUser']);
+        try {
+            $user = $distinguishes ? $memberHandler->lookupUser($claims->uid) : $memberHandler->getUser($claims->uid);
+        } catch (\Throwable) {
+            // The account cannot be read right now: the cookie waits for a later request.
+            return null;
+        }
+        if (null === $user && $distinguishes) {
+            return null;
+        }
+        if (!($user instanceof XoopsUser) || (int) $user->getVar('uid') !== $claims->uid || !$user->isActive()
+            || !hash_equals(self::rememberFingerprint($user, $key->getSigning()), $claims->pfp)
+        ) {
+            return false;
+        }
+
+        return ['user' => $user, 'fgen' => $fgen];
+    }
+
+    /**
+     * Remove the remember-me cookie from the browser.
+     *
+     * The cookie is issued on path '/' for XOOPS_COOKIE_DOMAIN; both that and
+     * the host-only variant are removed, with the Secure flag it was issued
+     * with (a browser ignores a deletion of a __Secure- cookie without it).
+     * Does nothing when the feature is disabled: setcookie() rejects an empty
+     * name.
+     *
+     * @return void
+     */
+    public static function clearRememberCookie(): void
+    {
+        $name = self::rememberCookieName();
+        if ('' === $name) {
+            return;
+        }
+        $secure = (XOOPS_PROT === 'https://');
+        xoops_setcookie($name, null, time() - 3600, '/', XOOPS_COOKIE_DOMAIN, $secure, true);
+        xoops_setcookie($name, null, time() - 3600, '/', '', $secure, true);
     }
 
     /**

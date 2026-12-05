@@ -23,7 +23,7 @@
     "firebase/php-jwt": "^7.0",
     "monolog/monolog": "^3.0",
     "php-debugbar/php-debugbar": "^v3.4.0",
-    "phpmailer/phpmailer": "^6.10",
+    "phpmailer/phpmailer": "^7.4",
     "psr/log": "^3.0",
     "punic/punic": "^3.8",
     "smarty/smarty": "^4.5",

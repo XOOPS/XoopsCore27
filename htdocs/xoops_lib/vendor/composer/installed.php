@@ -3,11 +3,11 @@
         'name' => 'xoopscore27/libraries',
         'pretty_version' => 'dev-master',
         'version' => 'dev-master',
-        'reference' => '7b127f806442bb1bf150fd592bf72c602c2eb178',
+        'reference' => 'dc40da3e8ad7b29e36975335b729b5b91d88fb9c',
         'type' => 'metapackage',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
-        'dev' => true,
+        'dev' => false,
     ),
     'versions' => array(
         'boenrobot/money_format_polyfill' => array(
@@ -116,9 +116,9 @@
             'dev_requirement' => false,
         ),
         'phpmailer/phpmailer' => array(
-            'pretty_version' => 'v6.12.0',
-            'version' => '6.12.0.0',
-            'reference' => 'd1ac35d784bf9f5e61b424901d5a014967f15b12',
+            'pretty_version' => 'v7.4.1',
+            'version' => '7.4.1.0',
+            'reference' => '4ddb1d8485a4216f8a97beaf185361669c619dc2',
             'type' => 'library',
             'install_path' => __DIR__ . '/../phpmailer/phpmailer',
             'aliases' => array(),
@@ -289,7 +289,7 @@
         'xoopscore27/libraries' => array(
             'pretty_version' => 'dev-master',
             'version' => 'dev-master',
-            'reference' => '7b127f806442bb1bf150fd592bf72c602c2eb178',
+            'reference' => 'dc40da3e8ad7b29e36975335b729b5b91d88fb9c',
             'type' => 'metapackage',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

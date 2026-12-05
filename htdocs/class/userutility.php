@@ -176,7 +176,11 @@ class XoopsUserUtility
             return $signing;
         }
 
-        return self::isRememberKeyBytes($signing) ? $signing : false;
+        if (!is_string($signing) || !self::isRememberKeyBytes($signing)) {
+            return false;
+        }
+
+        return $signing;
     }
 
     /**
@@ -191,22 +195,21 @@ class XoopsUserUtility
         $level = ob_get_level();
         ob_start();
         try {
-            $signing = $read();
+            $bytes = $read();
         } catch (\Throwable $e) {
-            $signing = $e;
-        } finally {
-            try {
-                while (ob_get_level() > $level && ob_end_clean()) {
-                    // discarded
-                }
-            } catch (\Throwable $e) {
-                $signing = $e; // a buffer whose handler throws
-            } finally {
-                restore_error_handler();
+            $bytes = $e;
+        }
+        try {
+            while (ob_get_level() > $level && ob_end_clean()) {
+                // discarded
             }
+        } catch (\Throwable $e) {
+            $bytes = $e; // a buffer whose handler throws
+        } finally {
+            restore_error_handler();
         }
 
-        return $signing;
+        return $bytes;
     }
 
     /**
@@ -380,6 +383,7 @@ class XoopsUserUtility
             return false;
         }
         try {
+            /** @var object|false $claims XMF's documented result; checked below all the same */
             $claims = \Xmf\Jwt\TokenReader::fromString($key, $token);
         } catch (\Throwable $e) {
             // Refused without a report: a report could itself throw under a strict error handler.

@@ -662,20 +662,18 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
         // parse_str(), which drops the pairs past max_input_vars. An op or a
         // target that ends up an array gives op '', which is not the form.
         $readQuery = static function (string $query) use ($phpName): array {
-            $op    = 'main';
-            $inner = '';
+            // null marks a parameter that ended up an array
+            $read = ['op' => 'main', 'xoops_redirect' => ''];
             foreach (explode('&', $query) as $pair) {
                 [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
-                match ($phpName(urldecode($name))) {
-                    'op'               => $op = urldecode($value),
-                    'op[]'             => $op = null,
-                    'xoops_redirect'   => $inner = urldecode($value),
-                    'xoops_redirect[]' => $inner = null,
-                    default            => null,
-                };
+                $name  = $phpName(urldecode($name));
+                $field = str_ends_with($name, '[]') ? substr($name, 0, -2) : $name;
+                if (array_key_exists($field, $read)) {
+                    $read[$field] = ($field === $name) ? urldecode($value) : null;
+                }
             }
 
-            return (null === $op || null === $inner) ? ['', ''] : [$op, $inner];
+            return in_array(null, $read, true) ? ['', ''] : [$read['op'], $read['xoops_redirect']];
         };
 
         do {

@@ -612,12 +612,15 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
      * of its own is kept: it is where the visitor was, as when an empty
      * sign-in is sent back to user.php?xoops_redirect=%2Fuser.php.
      *
-     * An absolute target is a form only on this site's origin. Each inner
-     * target is cleaned as Xmf\Request::getUrl() cleans the outer one, so the
-     * result is exactly what a request carrying it reads back: a redirect to
-     * the form with the result never needs a second one. Each pass reads the
-     * inner target out of the outer one's query and cleaning only shortens
-     * it, so the value gets shorter on every pass and the loop ends. The
+     * An absolute target is a form only on this site's origin, and a path is
+     * compared as the web server decodes it. The query is read as PHP reads
+     * it into $_GET; a form whose op or xoops_redirect is an array is kept.
+     * Each inner target is cleaned as Xmf\Request::getUrl() cleans the outer
+     * one, again until cleaning changes nothing, so the result is exactly what
+     * a request carrying it reads back: a redirect to the form with the result
+     * never needs a second one. Each pass reads the inner target out of the
+     * outer one's query and cleaning only shortens it, so the value gets
+     * shorter on every pass and the loop ends. The
      * result is not validated: the caller still applies
      * xoops_validateLocalRedirect() or xoops_postLoginRedirectUrl().
      *
@@ -637,34 +640,73 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
             '/user.php',
             '/modules/profile/user.php',
         ]);
-
-        while (true) {
-            $plain = xoops_normalizeUrlSeparators(html_entity_decode($redirect, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-            $parts = parse_url($plain);
-            if (!is_array($parts) || !in_array($parts['path'] ?? '', $forms, true)
-                || ((isset($parts['scheme']) || isset($parts['host'])) && '' === xoops_validateLocalRedirect($plain, $baseUrl))
-            ) {
-                return $redirect;
+        // The name PHP files a decoded parameter name under in $_GET: cut at
+        // its first NUL, leading spaces dropped, a dot or space before the
+        // first '[' read as '_', and a '[' without a later ']' read as '_' too.
+        // A '[' with a later ']' makes an array entry, named here with '[]'.
+        $phpName = static function (string $name): string {
+            $name = ltrim(explode("\0", $name, 2)[0], ' ');
+            $open = strcspn($name, '[');
+            $base = strtr(substr($name, 0, $open), ' .', '__');
+            if ($open === strlen($name)) {
+                return $base;
             }
-            // Read pair by pair, as PHP reads a query (the last value wins),
-            // rather than with parse_str(), which warns and stops at max_input_vars.
+            if (false === strpos($name, ']', $open)) {
+                return $base . '_' . substr($name, $open + 1);
+            }
+
+            return $base . '[]';
+        };
+        // The op and target a query holds, read pair by pair as PHP reads it
+        // into $_GET (the last value wins, an array included) rather than with
+        // parse_str(), which drops the pairs past max_input_vars. An op or a
+        // target that ends up an array gives op '', which is not the form.
+        $readQuery = static function (string $query) use ($phpName): array {
             $op    = 'main';
             $inner = '';
-            foreach (explode('&', $parts['query'] ?? '') as $pair) {
+            foreach (explode('&', $query) as $pair) {
                 [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
-                $name = urldecode($name);
-                if ('op' === $name) {
-                    $op = urldecode($value);
-                } elseif ('xoops_redirect' === $name) {
-                    $inner = urldecode($value);
-                }
+                match ($phpName(urldecode($name))) {
+                    'op'               => $op = urldecode($value),
+                    'op[]'             => $op = null,
+                    'xoops_redirect'   => $inner = urldecode($value),
+                    'xoops_redirect[]' => $inner = null,
+                    default            => null,
+                };
             }
-            $inner = (string) \Xmf\FilterInput::clean($inner, 'WEBURL');
-            if ('main' !== $op || '' === $inner) {
-                return $redirect;
+
+            return (null === $op || null === $inner) ? ['', ''] : [$op, $inner];
+        };
+
+        do {
+            $plain = xoops_normalizeUrlSeparators(html_entity_decode($redirect, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $parts = parse_url($plain);
+            // The web server decodes the path before it picks the script.
+            if (!is_array($parts) || !in_array(rawurldecode($parts['path'] ?? ''), $forms, true)
+                || ((isset($parts['scheme']) || isset($parts['host'])) && '' === xoops_validateLocalRedirect($plain, $baseUrl))
+            ) {
+                break;
+            }
+            [$op, $inner] = $readQuery($parts['query'] ?? '');
+            // Requested as it stands, an escaped separator is part of a name,
+            // so the op PHP would read there must be the form's too.
+            [$rawOp] = $readQuery((string) parse_url($redirect, PHP_URL_QUERY));
+            if ('main' !== $rawOp) {
+                break;
+            }
+            // Clean as Xmf\Request::getUrl() does, until a read-back changes
+            // nothing; each change shortens the value, so this ends.
+            do {
+                $previous = $inner;
+                $inner    = (string) \Xmf\FilterInput::clean($inner, 'WEBURL');
+            } while (strlen($inner) < strlen($previous));
+            if ('main' !== $op || '' === $inner || $inner !== $previous) {
+                break;
             }
             $redirect = $inner;
-        }
+        } while (true);
+
+        return $redirect;
     }
 }
 

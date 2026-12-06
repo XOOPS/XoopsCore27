@@ -9,9 +9,12 @@
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  *
+ * @category  Tests
+ * @package   core
+ * @author    XOOPS Development Team
  * @copyright (c) 2000-2026 XOOPS Project (https://xoops.org)
  * @license   GNU GPL 2 (https://www.gnu.org/licenses/gpl-2.0.html)
- * @package   core
+ * @link      https://xoops.org
  * @since     2.7.5
  */
 declare(strict_types=1);
@@ -31,13 +34,6 @@ require_once dirname(__DIR__) . '/modules/system/SourceFileTestTrait.php';
  * sign-in form's own address when it is shown on the form, one layer per
  * visit. The cases marked "xoops.org" are taken from that site's access and
  * error logs of 2026-12-05, as Request::getUrl() hands them over (decoded once).
- *
- * @category  XoopsTest
- * @package   XoopsCore27
- * @author    XOOPS Development Team
- * @copyright 2000-2026 XOOPS Project (https://xoops.org)
- * @license   GNU GPL 2 or later (https://www.gnu.org/licenses/gpl-2.0.html)
- * @link      https://xoops.org
  */
 final class LoginRedirectUnwrapTest extends TestCase
 {
@@ -80,6 +76,25 @@ final class LoginRedirectUnwrapTest extends TestCase
             'explicit empty op is not the form'         => ['/user.php?op=&xoops_redirect=%2Findex.php', $base, '/user.php?op=&xoops_redirect=%2Findex.php'],
             'subdirectory install'                      => ['/xoops/user.php?xoops_redirect=/xoops/modules/profile/user.php?xoops_redirect=/xoops/index.php', 'http://localhost/xoops', '/xoops/index.php'],
             'subdirectory install, base-relative form'  => ['/user.php?xoops_redirect=/index.php', 'http://localhost/xoops', '/index.php'],
+            // Parameter names are read as PHP reads them into $_GET.
+            'dotted target name'                        => ['/user.php?xoops.redirect=%2Findex.php', $base, '/index.php'],
+            'spaced target name'                        => ['/user.php?xoops%20redirect=%2Findex.php', $base, '/index.php'],
+            'unmatched bracket in the target name'      => ['/user.php?xoops%5Bredirect=%2Findex.php', $base, '/index.php'],
+            'leading space before op'                   => ['/user.php?%20op=2fa_manage&xoops_redirect=%2Findex.php', $base, '/user.php?%20op=2fa_manage&xoops_redirect=%2Findex.php'],
+            'array target after a scalar one'           => ['/user.php?xoops_redirect=%2Findex.php&xoops_redirect[]=%2Fsearch.php', $base, '/user.php?xoops_redirect=%2Findex.php&xoops_redirect[]=%2Fsearch.php'],
+            'scalar target after an array one'          => ['/user.php?xoops_redirect[]=%2Fsearch.php&xoops_redirect=%2Findex.php', $base, '/index.php'],
+            'scalar op after an array one'              => ['/user.php?op[]=2fa_manage&op=main&xoops_redirect=%2Findex.php', $base, '/index.php'],
+            'percent-encoded array target'              => ['/user.php?xoops_redirect=%2Findex.php&xoops_redirect%5B%5D=%2Fsearch.php', $base, '/user.php?xoops_redirect=%2Findex.php&xoops_redirect%5B%5D=%2Fsearch.php'],
+            'op name ends at a NUL'                     => ['/user.php?op%00=2fa_manage&xoops.redirect=%2Findex.php', $base, '/user.php?op%00=2fa_manage&xoops.redirect=%2Findex.php'],
+            'target name ends at a NUL'                 => ['/user.php?xoops_redirect%00x=%2Findex.php', $base, '/index.php'],
+            'op hidden behind an escaped separator'     => ['/user.php?op=delete&amp;op=main&xoops_redirect=%2Findex.php', $base, '/user.php?op=delete&amp;op=main&xoops_redirect=%2Findex.php'],
+            'op behind a percent-escaped separator'     => ['/user%2Ephp?op=delete&amp%3Bop=main&xoops_redirect=/index.php', $base, '/user%2Ephp?op=delete&amp%3Bop=main&xoops_redirect=/index.php'],
+            'array op'                                  => ['/user.php?op=main&op[]=2fa_manage&xoops_redirect=%2Findex.php', $base, '/user.php?op=main&op[]=2fa_manage&xoops_redirect=%2Findex.php'],
+            // The web server decodes the path before it picks the script.
+            'percent-encoded dot in the form path'      => ['/user%2Ephp?xoops_redirect=%2Findex.php', $base, '/index.php'],
+            'percent-encoded letter in the form path'   => ['/us%65r.php?xoops_redirect=%2Findex.php', $base, '/index.php'],
+            // Cleaning an inner target is repeated until it stops changing.
+            'layered entities in an inner form'         => ['/user.php?xoops_redirect=%2Fuser%26amp%3Bamp%3Bperiod%3Bphp%3Fxoops_redirect%3D%2Findex.php', $base, '/index.php'],
         ];
     }
 

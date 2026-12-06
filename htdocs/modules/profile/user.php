@@ -97,6 +97,11 @@ if (in_array($op, ['2fa_setup', '2fa_manage'], true)) {
     exit();
 }
 
+if ($op === 'forgetall') {
+    include_once $GLOBALS['xoops']->path('include/forgetdevices.php');
+    exit();
+}
+
 if ($op === '2fa') {
     include_once $GLOBALS['xoops']->path('include/checklogin2fa.php');
     exit();

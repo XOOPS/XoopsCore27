@@ -51,8 +51,9 @@ final class LogoutConfirmationTest extends TestCase
         defined('_US_LOGGEDOUT') || define('_US_LOGGEDOUT', 'You are now logged out');
         defined('_US_THANKYOUFORVISIT') || define('_US_THANKYOUFORVISIT', 'Thank you for your visit');
 
-        $GLOBALS['sandboxLog']   = [];
-        $GLOBALS['sess_handler'] = new class {
+        $GLOBALS['sandboxLog']     = [];
+        $GLOBALS['sandboxRetired'] = true;
+        $GLOBALS['sess_handler']   = new class {
             public function regenerate_id(bool $delete): bool
             {
                 $GLOBALS['sandboxLog'][] = 'regenerate_id:' . ($delete ? 'delete' : 'keep') . ':uid=' . ($_SESSION['xoopsUserId'] ?? 'none');
@@ -221,12 +222,14 @@ final class LogoutConfirmationTest extends TestCase
             self::fail('logout must end with a redirect');
         } catch (RedirectHeaderException $e) {
             self::assertSame(XOOPS_URL . '/', $e->url);
+            self::assertSame(1, $e->time);
             self::assertSame(_US_LOGGEDOUT . '<br>' . _US_THANKYOUFORVISIT, $e->getMessage());
         }
 
         self::assertSame([], $_SESSION, 'session data cleared');
         self::assertSame(
             [
+                'retirePresented:7:' . self::NS . '\\MemberHandler', // while the session still names the account
                 'regenerate_id:delete:uid=7',
                 'clearRememberCookie:session=empty',
                 'online:destroy:7',
@@ -252,9 +255,33 @@ final class LogoutConfirmationTest extends TestCase
 
         self::assertSame([], $_SESSION);
         self::assertSame(
-            ['regenerate_id:delete:uid=none', 'clearRememberCookie:session=empty', 'event:core.behavior.user.logout'],
+            ['retirePresented:0:' . self::NS . '\\MemberHandler', 'regenerate_id:delete:uid=none', 'clearRememberCookie:session=empty', 'event:core.behavior.user.logout'],
             $GLOBALS['sandboxLog']
         );
+    }
+
+    /**
+     * This device is logged out all the same; the visitor is told that the
+     * server may still accept a copy of the cookie.
+     */
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aCookieThatCannotBeRetiredStillLogsOutAndIsReported(): void
+    {
+        $GLOBALS['sandboxRetired'] = false;
+        try {
+            (self::NS . '\\xoops_logout_perform')();
+            self::fail('logout must end with a redirect');
+        } catch (RedirectHeaderException $e) {
+            self::assertSame(5, $e->time);
+            self::assertStringStartsWith(_US_LOGGEDOUT . '<br>', $e->getMessage());
+            self::assertStringContainsString('could not confirm', $e->getMessage());
+            self::assertStringNotContainsString(_US_THANKYOUFORVISIT, $e->getMessage());
+        }
+        self::assertSame([], $_SESSION);
+        self::assertContains('clearRememberCookie:session=empty', $GLOBALS['sandboxLog']);
+        self::assertContains('online:destroy:7', $GLOBALS['sandboxLog']);
     }
 
     #[Test]
@@ -291,11 +318,18 @@ final class LogoutConfirmationTest extends TestCase
             public static function clearRememberCookie(): void {
                 $GLOBALS['sandboxLog'][] = 'clearRememberCookie:session=' . ([] === $_SESSION ? 'empty' : 'kept');
             }
+            // The real helper is covered by XoopsUserUtilityTest.
+            public static function retirePresentedRemember(int $uid, object $members): bool {
+                $GLOBALS['sandboxLog'][] = 'retirePresented:' . $uid . ':' . get_class($members);
+                return $GLOBALS['sandboxRetired'];
+            }
         }
+        class MemberHandler {}
         function xoops_load(string $name): void {}
         function xoops_getHandler(string $name): object {
             return match ($name) {
                 'online' => new class { public function destroy(int $uid): bool { $GLOBALS['sandboxLog'][] = 'online:destroy:' . $uid; return true; } },
+                'member' => new MemberHandler(),
             };
         }
         PHP;

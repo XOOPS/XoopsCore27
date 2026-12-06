@@ -235,6 +235,11 @@ if ($op === 'editprofile') {
         defined('_US_2FAM_TITLE') || define('_US_2FAM_TITLE', 'Two-factor authentication');
         $form->addElement(new XoopsFormLabel(_US_2FAM_TITLE, '<a href="' . htmlspecialchars(XOOPS_URL . '/user.php?op=2fa_manage', ENT_QUOTES, 'UTF-8') . '">' . htmlspecialchars(_US_2FAM_TITLE, ENT_QUOTES, 'UTF-8') . '</a>'));
     }
+    xoops_load('XoopsUserUtility');
+    if ('' !== XoopsUserUtility::rememberCookieName()) {
+        defined('_US_FORGETDEVICES') || define('_US_FORGETDEVICES', 'Forget remembered devices');
+        $form->addElement(new XoopsFormLabel(_US_FORGETDEVICES, '<a href="' . htmlspecialchars(XOOPS_URL . '/user.php?op=forgetall', ENT_QUOTES, 'UTF-8') . '">' . htmlspecialchars(_US_FORGETDEVICES, ENT_QUOTES, 'UTF-8') . '</a>'));
+    }
     $form->addElement($submit_button);
     $form->display();
     include $GLOBALS['xoops']->path('footer.php');

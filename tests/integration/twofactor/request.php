@@ -94,12 +94,22 @@ class XoopsDatabaseFactory
     }
 }
 require XOOPS_ROOT_PATH . '/class/userutility.php';
+// The member handler is a double (the real one loads kernel/user.php, which the
+// XoopsUser double above replaces); its token store is the real one on this database.
+class XoopsMemberHandler
+{
+    public const REMEMBER_SCOPE = 'rememberme';
+}
 function xoops_getHandler(string $name): object
 {
     return match ($name) {
         'user2fa' => $GLOBALS['factorHandler'],
         'tplfile' => new class { public function find(...$args): array { return [new stdClass()]; } },
-        'member' => new class {
+        'member' => new class extends XoopsMemberHandler {
+            public function getTokenHandler(): XoopsTokenHandler
+            {
+                return new XoopsTokenHandler($GLOBALS['xoopsDB']);
+            }
             public function getUser(int $uid): XoopsUser
             {
                 return new XoopsUser($uid);
@@ -195,6 +205,10 @@ if ($job['request'] === 'manage') {
 if (isset($job['cookie'])) {
     $key = XoopsUserUtility::rememberKey();
     // The job overrides every claim, so a forged uid or fingerprint is really what the cookie carries.
+    // As a sign-in does, the cookie names a live device row, unless the job sets rt itself.
+    if (!array_key_exists('rt', $job['cookie'])) {
+        $job['cookie']['rt'] = (new XoopsTokenHandler($db))->create((int) $job['uid'], XoopsMemberHandler::REMEMBER_SCOPE, 3600, false);
+    }
     $claims = $job['cookie'] + ['uid' => $job['uid'], 'pfp' => XoopsUserUtility::rememberFingerprint($user, $key->getSigning())];
     $_COOKIE['remember'] = Xmf\Jwt\TokenFactory::build($key, $claims, 3600);
 }

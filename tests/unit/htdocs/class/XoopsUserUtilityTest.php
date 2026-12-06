@@ -905,6 +905,9 @@ class XoopsUserUtilityTest extends TestCase
 
     private const ACCOUNT_HASH = '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345678';
 
+    /** A device credential: 43 base64url characters, as XoopsTokenHandler::create() makes them. */
+    private const RT = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ_-01234';
+
     private static function account(int $uid = 5, int $level = 1, string $hash = self::ACCOUNT_HASH): \XoopsUser
     {
         require_once XOOPS_ROOT_PATH . '/kernel/user.php';
@@ -931,16 +934,18 @@ class XoopsUserUtilityTest extends TestCase
     }
 
     /**
-     * A token signed with the stored key; $claims override the issued ones.
+     * A token signed with the stored key; $claims override the issued ones,
+     * and the claims named in $omit are left out altogether.
      *
      * @param array<string, mixed> $claims
+     * @param list<string>         $omit
      */
-    private static function token(array $claims = [], int $lifetime = 3600, string $key = self::STORED_KEY): string
+    private static function token(array $claims = [], int $lifetime = 3600, string $key = self::STORED_KEY, array $omit = []): string
     {
         $snapshot = self::storedKey($key);
-        $issued   = ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), $key), 'fgen' => ''];
+        $issued   = ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), $key), 'fgen' => '', 'rt' => self::RT];
 
-        return \Xmf\Jwt\TokenFactory::build($snapshot, $claims + $issued, $lifetime);
+        return \Xmf\Jwt\TokenFactory::build($snapshot, array_diff_key($claims + $issued, array_flip($omit)), $lifetime);
     }
 
     public function testReadRememberClaimsRefusesAMalformedTokenWithoutThrowing(): void
@@ -961,14 +966,14 @@ class XoopsUserUtilityTest extends TestCase
     {
         $user = self::account();
 
-        $this->assertSame(['user' => $user, 'fgen' => ''], \XoopsUserUtility::rememberedUser(self::token(), self::members($user), self::keyStorage(self::STORED_KEY)));
-        $this->assertSame(['user' => $user, 'fgen' => 'gen1'], \XoopsUserUtility::rememberedUser(self::token(['fgen' => 'gen1']), self::members($user), self::keyStorage(self::STORED_KEY)));
+        $this->assertSame(['user' => $user, 'fgen' => '', 'rt' => self::RT], \XoopsUserUtility::rememberedUser(self::token(), self::members($user), self::keyStorage(self::STORED_KEY)));
+        $this->assertSame(['user' => $user, 'fgen' => 'gen1', 'rt' => self::RT], \XoopsUserUtility::rememberedUser(self::token(['fgen' => 'gen1']), self::members($user), self::keyStorage(self::STORED_KEY)));
     }
 
     public function testRememberedUserReadsATokenWithoutAFactorClaimAsTheEmptyGeneration(): void
     {
         $snapshot = self::storedKey(self::STORED_KEY);
-        $token    = \Xmf\Jwt\TokenFactory::build($snapshot, ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), self::STORED_KEY)], 3600);
+        $token    = \Xmf\Jwt\TokenFactory::build($snapshot, ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), self::STORED_KEY), 'rt' => self::RT], 3600);
 
         $this->assertSame('', \XoopsUserUtility::rememberedUser($token, self::members(self::account()), self::keyStorage(self::STORED_KEY))['fgen'] ?? null);
     }
@@ -1000,6 +1005,14 @@ class XoopsUserUtilityTest extends TestCase
             'fingerprint of another hash'  => [static fn (): array => [self::token(['pfp' => str_repeat('0', 64)]), $members()]],
             'factor claim not a string'    => [static fn (): array => [self::token(['fgen' => 1]), $members()]],
             'factor claim null'            => [static fn (): array => [self::token(['fgen' => null]), $members()]],
+            // issued before 2.7.5: no device row a logout or "forget" could retire
+            'device credential missing'    => [static fn (): array => [self::token(omit: ['rt']), $members()]],
+            'device credential null'       => [static fn (): array => [self::token(['rt' => null]), $members()]],
+            'device credential not a string' => [static fn (): array => [self::token(['rt' => [self::RT]]), $members()]],
+            'device credential too short'  => [static fn (): array => [self::token(['rt' => substr(self::RT, 1)]), $members()]],
+            'device credential too long'   => [static fn (): array => [self::token(['rt' => self::RT . 'x']), $members()]],
+            'device credential bad char'   => [static fn (): array => [self::token(['rt' => substr(self::RT, 1) . '+']), $members()]],
+            'device credential trailing newline' => [static fn (): array => [self::token(['rt' => substr(self::RT, 1) . "\n"]), $members()]],
         ];
     }
 
@@ -1055,7 +1068,7 @@ class XoopsUserUtilityTest extends TestCase
         $this->assertNull(\XoopsUserUtility::rememberedUser(self::token(), $lookup(null), $storage), 'a failed read keeps the cookie');
         $this->assertFalse(\XoopsUserUtility::rememberedUser(self::token(), $lookup(false), $storage), 'a missing account refuses it');
         $user = self::account();
-        $this->assertSame(['user' => $user, 'fgen' => ''], \XoopsUserUtility::rememberedUser(self::token(), $lookup($user), $storage));
+        $this->assertSame(['user' => $user, 'fgen' => '', 'rt' => self::RT], \XoopsUserUtility::rememberedUser(self::token(), $lookup($user), $storage));
     }
 
     public function testRememberedUserReadsANullFromGetUserAsAMissingAccount(): void
@@ -1191,21 +1204,301 @@ class XoopsUserUtilityTest extends TestCase
      * The real helper, loaded into a namespace where xoops_setcookie() records
      * its arguments and the site is served over HTTPS for example.org.
      */
-    public function testClearRememberCookieRemovesBothFormsWithTheFlagsItWasIssuedWith(): void
+    private const COOKIE_SANDBOX = __NAMESPACE__ . '\\ClearCookieSandbox';
+
+    /**
+     * Load the real helper into a namespace where xoops_setcookie() records its
+     * arguments (and answers $GLOBALS['cookieSent'], true by default) and the
+     * site is served over HTTPS for example.org.
+     *
+     * @return string the sandboxed class name
+     */
+    private static function cookieSandbox(): string
     {
-        $ns = __NAMESPACE__ . '\\ClearCookieSandbox';
+        $ns = self::COOKIE_SANDBOX;
         if (!class_exists($ns . '\\XoopsUserUtility', false)) {
             // Test code only: the shipped file is evaluated into a test namespace, as
             // LoginSessionBehaviourTest does, so its unqualified calls reach the recorder.
+            require_once XOOPS_ROOT_PATH . '/kernel/user.php';
             define($ns . '\\XOOPS_PROT', 'https://');
             define($ns . '\\XOOPS_COOKIE_DOMAIN', 'example.org');
             eval('namespace ' . $ns . '; function xoops_setcookie(string $name, ?string $value = "", int $expire = 0, ?string $path = "/", ?string $domain = "", ?bool $secure = null, bool $httponly = true): bool'
-                . ' { $GLOBALS["clearCookieCalls"][] = [$name, $value, $expire < time(), $path, $domain, $secure, $httponly]; return true; }');
+                . ' { $GLOBALS["clearCookieCalls"][] = [$name, $value, $expire < time(), $path, $domain, $secure, $httponly];'
+                . ' $GLOBALS["cookieExpires"][] = $expire; return $GLOBALS["cookieSent"] ?? true; }'
+                . ' class XoopsUser extends \XoopsUser {}'
+                . ' class XoopsMemberHandler { public const REMEMBER_SCOPE = "rememberme"; }');
             $source = (string) file_get_contents(XOOPS_ROOT_PATH . '/class/userutility.php');
-            $this->assertStringStartsWith('<?php', $source);
+            self::assertStringStartsWith('<?php', $source);
             eval('namespace ' . $ns . ";\n" . substr($source, strlen('<?php')));
         }
-        $class = $ns . '\\XoopsUserUtility';
+
+        return $ns . '\\XoopsUserUtility';
+    }
+
+    /**
+     * A token store recording the calls the remember-me helpers make.
+     *
+     * @param bool|\Throwable         $verify what verify() answers or throws
+     * @param string|false|\Throwable $create what create() answers or throws
+     */
+    private static function tokenStore(bool|\Throwable $verify = true, string|false|\Throwable $create = self::RT): object
+    {
+        return new class ($verify, $create) {
+            /** @var list<array<int, mixed>> */
+            public array $calls = [];
+
+            public function __construct(private bool|\Throwable $verify, private string|false|\Throwable $create)
+            {
+            }
+
+            public function verify(int $uid, string $scope, string $raw, bool $strict = false): bool
+            {
+                $this->calls[] = ['verify', $uid, $scope, $raw, $strict];
+                if ($this->verify instanceof \Throwable) {
+                    throw $this->verify;
+                }
+
+                return $this->verify;
+            }
+
+            public function create(int $uid, string $scope, ?int $ttl = 3600, bool $revokePrevious = true, ?string $raw = null, ?int $expiresAt = null): string|false
+            {
+                $this->calls[] = ['create', $uid, $scope, $ttl, $revokePrevious, $raw, $expiresAt];
+                if ($this->create instanceof \Throwable) {
+                    throw $this->create;
+                }
+
+                return $this->create;
+            }
+        };
+    }
+
+    /** A member handler that offers $tokens as its token store (null for none). */
+    private static function tokenMembers(?object $tokens): object
+    {
+        return new class ($tokens) {
+            public function __construct(private ?object $tokens)
+            {
+            }
+
+            public function getTokenHandler(): ?object
+            {
+                return $this->tokens;
+            }
+        };
+    }
+
+    /**
+     * Run $call while the browser presents $token as the remember-me cookie
+     * $name ('' turns the feature off, a null token sends no cookie).
+     */
+    private static function withRememberCookie(string $name, ?string $token, \Closure $call): mixed
+    {
+        $hadConfig   = array_key_exists('xoopsConfig', $GLOBALS);
+        $savedConfig = $GLOBALS['xoopsConfig'] ?? null;
+        $savedCookie = $_COOKIE;
+        try {
+            $GLOBALS['xoopsConfig']['usercookie'] = $name;
+            $_COOKIE = null === $token ? [] : [$name => $token];
+
+            return $call();
+        } finally {
+            self::restoreGlobal('xoopsConfig', $hadConfig, $savedConfig);
+            $_COOKIE = $savedCookie;
+        }
+    }
+
+    public function testRetirePresentedRememberUsesUpTheAccountsOwnDeviceCredential(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        foreach ([true, false] as $wasLive) {   // a row already used, revoked or expired is just as retired
+            $tokens = self::tokenStore($wasLive);
+            $result = self::withRememberCookie('xoops_user', self::token(), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY)));
+
+            $this->assertTrue($result);
+            $this->assertSame([['verify', 5, 'rememberme', self::RT, true]], $tokens->calls);
+        }
+    }
+
+    /** @return array<string, array{\Closure(): array{string, ?string, int}}> cookie name, cookie, account */
+    public static function presentedCookiesWithNothingToRetire(): array
+    {
+        return [
+            'feature off'             => [static fn (): array => ['', self::token(), 5]],
+            'nobody signed in'        => [static fn (): array => ['xoops_user', self::token(), 0]],
+            'no cookie sent'          => [static fn (): array => ['xoops_user', null, 5]],
+            'empty cookie'            => [static fn (): array => ['xoops_user', '', 5]],
+            "another account's cookie" => [static fn (): array => ['xoops_user', self::token(['uid' => 6]), 5]],
+            'uid claim as a string'   => [static fn (): array => ['xoops_user', self::token(['uid' => '5']), 5]],
+            'tampered signature'      => [static fn (): array => ['xoops_user', self::token() . 'x', 5]],
+            // (an expired cookie of the account's own is still handed to verify(): its row expired with it, so that is a no-op)
+            'issued before 2.7.5'     => [static fn (): array => ['xoops_user', self::token(omit: ['rt']), 5]],
+            'credential claim null'   => [static fn (): array => ['xoops_user', self::token(['rt' => null]), 5]],
+            'malformed credential'    => [static fn (): array => ['xoops_user', self::token(['rt' => 'short']), 5]],
+        ];
+    }
+
+    /**
+     * Nothing this account holds is live on the server for that cookie, so
+     * there is nothing to retire, and that is no failure.
+     *
+     * @param \Closure(): array{string, ?string, int} $case
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('presentedCookiesWithNothingToRetire')]
+    public function testRetirePresentedRememberHasNothingToRetire(\Closure $case): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        [$name, $token, $uid] = $case();
+        $tokens = self::tokenStore();
+
+        $this->assertTrue(self::withRememberCookie($name, $token, static fn () => \XoopsUserUtility::retirePresentedRemember($uid, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY))));
+        $this->assertSame([], $tokens->calls);
+    }
+
+    public function testASignInRetiresAnotherAccountsCookieUnderTheAccountItNames(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore();
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => 6]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertTrue($result);
+        // only the one row the cookie names, under the account it was signed for
+        $this->assertSame([['verify', 6, 'rememberme', self::RT, true]], $tokens->calls);
+    }
+
+    public function testASignInCannotConfirmAnotherAccountsCookieWhenTheTokenStoreFails(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore(new \RuntimeException('Token consumption failed'));
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => 6]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertFalse($result);
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function uidClaimsNamingNoAccount(): array
+    {
+        return ['a string' => ['6'], 'zero' => [0], 'negative' => [-6], 'null' => [null]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('uidClaimsNamingNoAccount')]
+    public function testASignInRetiresNothingForACookieNamingNoAccount(mixed $uid): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $tokens = self::tokenStore();
+        $result = self::withRememberCookie('xoops_user', self::token(['uid' => $uid]), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::keyStorage(self::STORED_KEY), true));
+
+        $this->assertTrue($result);
+        $this->assertSame([], $tokens->calls);
+    }
+
+    public function testRetirePresentedRememberCannotConfirmWithoutTheKey(): void
+    {
+        $tokens = self::tokenStore();
+        [$result, $warnings] = self::withRecordedWarnings(static fn () => self::withRememberCookie('xoops_user', self::token(), static fn () => \XoopsUserUtility::retirePresentedRemember(5, self::tokenMembers($tokens), self::unwritableStorage(''))));
+
+        $this->assertFalse($result, 'a live row may exist: it cannot be identified until the key returns');
+        $this->assertSame([], $tokens->calls);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+    }
+
+    public function testRetirePresentedRememberCannotConfirmWhenTheTokenStoreFails(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+        $retire = static fn (object $members): bool => self::withRememberCookie('xoops_user', self::token(), static fn () => \XoopsUserUtility::retirePresentedRemember(5, $members, self::keyStorage(self::STORED_KEY)));
+
+        $this->assertFalse($retire(self::tokenMembers(null)), 'no token store');
+        $this->assertFalse($retire(self::tokenMembers(self::tokenStore(new \RuntimeException('Token consumption failed')))), 'the write failed');
+    }
+
+    /** The issued cookie, decoded with the stored key, and the recorded calls. */
+    private static function issue(object $tokens, string $generation = 'gen1', bool $sent = true, string $name = 'xoops_user', ?\Xmf\Key\StorageInterface $storage = null): array
+    {
+        $class = self::cookieSandbox();
+        $user  = new (self::COOKIE_SANDBOX . '\\XoopsUser')();
+        $user->setVar('uid', 5);
+        $user->setVar('pass', self::ACCOUNT_HASH);
+        $GLOBALS['clearCookieCalls'] = [];
+        $GLOBALS['cookieExpires']    = [];
+        $GLOBALS['cookieSent']       = $sent;
+        try {
+            $before = time();
+            $result = self::withRememberCookie($name, null, static fn () => $class::issueRememberCookie($user, $generation, self::tokenMembers($tokens), $storage ?? self::keyStorage(self::STORED_KEY)));
+
+            return [$result, $GLOBALS['clearCookieCalls'], $GLOBALS['cookieExpires'], $before];
+        } finally {
+            unset($GLOBALS['clearCookieCalls'], $GLOBALS['cookieExpires'], $GLOBALS['cookieSent']);
+        }
+    }
+
+    public function testIssueRememberCookieWritesOneDeadlineIntoTheRowTheTokenAndTheCookie(): void
+    {
+        $tokens = self::tokenStore();
+        [$sent, $cookies, $expires, $before] = self::issue($tokens);
+
+        $this->assertTrue($sent);
+        $this->assertCount(1, $tokens->calls);
+        [$call, $uid, $scope, $ttl, $revokePrevious, $raw, $deadline] = $tokens->calls[0];
+        $this->assertSame(['create', 5, 'rememberme', null, false, null], [$call, $uid, $scope, $ttl, $revokePrevious, $raw], 'one row per device: other devices keep theirs');
+        $this->assertGreaterThanOrEqual($before + \XoopsUserUtility::REMEMBER_LIFETIME, $deadline);
+        $this->assertLessThanOrEqual(time() + \XoopsUserUtility::REMEMBER_LIFETIME, $deadline);
+        $this->assertSame([$deadline], $expires);
+        // [name, value, expired, path, domain, secure, httponly]
+        $this->assertSame(['xoops_user', false, '/', 'example.org', true, true], [$cookies[0][0], $cookies[0][2], $cookies[0][3], $cookies[0][4], $cookies[0][5], $cookies[0][6]]);
+
+        $claims = \Xmf\Jwt\TokenReader::fromString(self::storedKey(self::STORED_KEY), $cookies[0][1]);
+        $this->assertIsObject($claims);
+        $this->assertSame(5, $claims->uid);
+        $this->assertSame(\XoopsUserUtility::rememberFingerprint(self::account(), self::STORED_KEY), $claims->pfp);
+        $this->assertSame('gen1', $claims->fgen);
+        $this->assertSame(self::RT, $claims->rt);
+        $this->assertSame($deadline, $claims->exp);
+    }
+
+    public function testIssueRememberCookieRetiresTheRowOfACookieThatWasNotSent(): void
+    {
+        $tokens = self::tokenStore();
+        [$sent] = self::issue($tokens, 'gen1', false);
+
+        $this->assertFalse($sent);
+        $this->assertSame(['create', 'verify'], array_column($tokens->calls, 0));
+        $this->assertSame(['verify', 5, 'rememberme', self::RT, false], $tokens->calls[1]);
+    }
+
+    public function testIssueRememberCookieSendsNothingWithoutAStoredRow(): void
+    {
+        foreach ([false, new \RuntimeException('tokens table missing')] as $create) {
+            $tokens = self::tokenStore(true, $create);
+            [$sent, $cookies] = self::issue($tokens);
+
+            $this->assertFalse($sent);
+            $this->assertSame(['create'], array_column($tokens->calls, 0));
+            $this->assertSame([], $cookies);
+        }
+    }
+
+    public function testIssueRememberCookieStoresNothingWithoutAFeatureATokenStoreOrAKey(): void
+    {
+        $tokens = self::tokenStore();
+        $this->assertFalse(self::issue($tokens, '', true, '')[0], 'feature off');
+        [[$sent, $cookies], $warnings] = self::withRecordedWarnings(static fn () => self::issue($tokens, '', true, 'xoops_user', self::unwritableStorage('')));
+        $this->assertFalse($sent, 'no key');
+        $this->assertSame([], $cookies);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+        $this->assertSame([], $tokens->calls);
+
+        $class = self::cookieSandbox();
+        $user  = new (self::COOKIE_SANDBOX . '\\XoopsUser')();
+        $this->assertFalse(self::withRememberCookie('xoops_user', null, static fn () => $class::issueRememberCookie($user, '', self::tokenMembers(null), self::keyStorage(self::STORED_KEY))), 'no token store');
+    }
+
+    /**
+     * The real helper, loaded into a namespace where xoops_setcookie() records
+     * its arguments and the site is served over HTTPS for example.org.
+     */
+    public function testClearRememberCookieRemovesBothFormsWithTheFlagsItWasIssuedWith(): void
+    {
+        $class = self::cookieSandbox();
         $had   = array_key_exists('xoopsConfig', $GLOBALS);
         $saved = $GLOBALS['xoopsConfig'] ?? null;
         try {

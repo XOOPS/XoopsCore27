@@ -142,6 +142,34 @@ function xoops_login_authenticate(string $uname, string ...$passwords)
 }
 
 /**
+ * The notice for a remember-me cookie whose retirement the server could not confirm.
+ *
+ * Read with a fallback: a translation pack from before 2.7.5 lacks the constant.
+ *
+ * @return string
+ */
+function xoops_login_remember_not_cleared(): string
+{
+    return defined('_US_REMEMBER_NOT_CLEARED')
+        ? constant('_US_REMEMBER_NOT_CLEARED')
+        : 'A remembered sign-in on this device could not be cleared on the server. Its owner can stop it with "Forget remembered devices" in their account settings.';
+}
+
+/**
+ * The notice for a "remember me" request the server could not honor.
+ *
+ * Read with a fallback: a translation pack from before 2.7.5 lacks the constant.
+ *
+ * @return string
+ */
+function xoops_login_remember_not_saved(): string
+{
+    return defined('_US_REMEMBER_NOT_SAVED')
+        ? _US_REMEMBER_NOT_SAVED
+        : 'You are signed in, but this device could not be remembered. You will be asked for your password next time.';
+}
+
+/**
  * Park an authenticated login behind the second factor.
  *
  * The session is regenerated and emptied so nothing of a previous session
@@ -161,10 +189,17 @@ function xoops_login_authenticate(string $uname, string ...$passwords)
 function xoops_login_begin_challenge(XoopsUser $user, string $state, string $generation, bool $remember, string $redirect, ?string $method = null): never
 {
     xoops_load('XoopsUserUtility');
+    // The cookie this browser presents is retired before it is removed, as a
+    // sign-in without a challenge does: the completion no longer sees it.
+    // Whether that was confirmed travels with the pending login, so the
+    // completion can say so.
+    /** @var XoopsMemberHandler $memberHandler */
+    $memberHandler    = xoops_getHandler('member');
+    $presentedRetired = XoopsUserUtility::retirePresentedRemember((int) $user->getVar('uid'), $memberHandler, anyAccount: true);
     XoopsUserUtility::clearRememberCookie();
     if (!$GLOBALS['sess_handler']->regenerate_id(true)) {
         $_SESSION = [];
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE, false);
+        redirect_header(XOOPS_URL . '/user.php', $presentedRetired ? 3 : 5, _US_2FA_UNAVAILABLE . ($presentedRetired ? '' : '<br>' . xoops_login_remember_not_cleared()), false);
         exit();
     }
     $_SESSION                    = [];
@@ -179,7 +214,11 @@ function xoops_login_begin_challenge(XoopsUser $user, string $state, string $gen
         'started'    => time(),
         'remember'   => $remember,
         'redirect'   => $redirect,
+        'retired'    => $presentedRetired,
     ];
+    // A failed retirement is said by the challenge page, on every view of it,
+    // and again on completion: a visitor may never complete the challenge, and
+    // a closed site's standalone page shows no stored redirect message.
     redirect_header(XOOPS_URL . '/user.php?op=2fa', 1, _US_2FA_PROMPT, false);
     exit();
 }
@@ -195,11 +234,16 @@ function xoops_login_begin_challenge(XoopsUser $user, string $state, string $gen
  * @param bool        $remember           whether the visitor asked to be remembered
  * @param string      $redirect           the posted xoops_redirect value, or ''
  * @param string|null $verifiedGeneration the generation a completed challenge verified against, or null for a password-only login
+ * @param bool        $presentedRetired   false when the challenge could not confirm that the cookie it removed was retired
  * @return never
  */
-function xoops_login_establish_session(XoopsUser $user, bool $remember, string $redirect, ?string $verifiedGeneration = null): never
+function xoops_login_establish_session(XoopsUser $user, bool $remember, string $redirect, ?string $verifiedGeneration = null, bool $presentedRetired = true): never
 {
     global $xoopsConfig;
+
+    // When the challenge could not confirm that the presented cookie was
+    // retired, every way out says so, not only success.
+    $pendingNotice = $presentedRetired ? '' : '<br>' . xoops_login_remember_not_cleared();
 
     // The factor row decides the session stamp and remember-me eligibility.
     // A completed challenge passes the generation it verified against, and
@@ -211,7 +255,7 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     try {
         $factorRow = $factorHandler->getRow((int) $user->getVar('uid'));
     } catch (\Throwable $e) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE . $pendingNotice);
         exit();
     }
     $factorGeneration = is_array($factorRow) ? (string) $factorRow['generation'] : '';
@@ -219,14 +263,14 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     // code cannot check is a factor too, and refuses a cookie just the same.
     $factorEnrolled   = is_array($factorRow) && XoopsUser2faHandler::ROW_DISABLED !== $factorRow['state'];
     if (null !== $verifiedGeneration && (!$factorEnrolled || !hash_equals($factorGeneration, $verifiedGeneration))) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_STARTAGAIN);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_STARTAGAIN . $pendingNotice);
         exit();
     }
 
     try {
         xoops_login_set_session($user, $factorGeneration, null !== $verifiedGeneration);
     } catch (\RuntimeException $e) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE, false);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE . $pendingNotice, false);
         exit();
     }
 
@@ -238,40 +282,34 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     $xoopsPreload = XoopsPreload::getInstance();
     $xoopsPreload->triggerEvent('core.behavior.user.login', $user);
     // Set cookie for rememberme
+    $rememberNotice = '';
     if (!empty($GLOBALS['xoopsConfig']['usercookie'])) {
+        // The remember-me cookie this browser presents is retired first,
+        // ticked or not and whichever account it names, so a sign-in replaces
+        // it instead of leaving it live beside the new one or behind a cookie
+        // the browser no longer has. When that cannot be confirmed
+        // no new cookie is issued, the old one is removed here, and the
+        // visitor is told; the password sign-in itself stands.
         // The fingerprint of the stored hash lets a later password change
-        // revoke this token; $user already carries a rehashed password when
-        // loginUser() rehashed it. One snapshot of the key serves both the
-        // fingerprint and the signature, and without a key nothing is issued.
-        // The key is read only on request: reading it creates the key file.
-        // rememberKey() explains a null result itself with a warning.
-        // An enrolled account never receives a cookie in this phase, whatever
-        // the policy; a cookie for any other account carries the row's
-        // generation so a later enrolment or reset revokes it.
+        // revoke a token; $user already carries a rehashed password when
+        // loginUser() rehashed it. The key is read only on request: reading
+        // it creates the key file. An enrolled account never receives a
+        // cookie in this phase, whatever the policy; a cookie for any other
+        // account carries the row's generation so a later enrolment or reset
+        // revokes it.
         xoops_load('XoopsUserUtility');
-        $rememberKey = null;
-        if ($remember && !$factorEnrolled) {
-            $rememberKey = XoopsUserUtility::rememberKey();
-        }
-        if (null !== $rememberKey) {
-            $claims = [
-                'uid' => $_SESSION['xoopsUserId'],
-                'pfp' => XoopsUserUtility::rememberFingerprint($user, $rememberKey->getSigning()),
-                'fgen' => $factorGeneration,
-            ];
-            $rememberTime = 60 * 60 * 24 * 30;
-            $token = \Xmf\Jwt\TokenFactory::build($rememberKey, $claims, $rememberTime);
-            xoops_setcookie(
-                $GLOBALS['xoopsConfig']['usercookie'],
-                $token,
-                time() + $rememberTime,
-                '/',
-                XOOPS_COOKIE_DOMAIN,
-                XOOPS_PROT === 'https://',
-                true,
-            );
-        } else {
+        $retired = XoopsUserUtility::retirePresentedRemember((int) $user->getVar('uid'), $member_handler, anyAccount: true)
+            && $presentedRetired;
+        $issued = $retired && $remember && !$factorEnrolled
+            && XoopsUserUtility::issueRememberCookie($user, $factorGeneration, $member_handler);
+        if (!$issued) {
             XoopsUserUtility::clearRememberCookie();
+        }
+        if (!$retired) {
+            $rememberNotice = '<br>' . xoops_login_remember_not_cleared();
+        } elseif ($remember && !$factorEnrolled && !$issued) {
+            // Asked for and allowed, but the token store could not record the device.
+            $rememberNotice = '<br>' . xoops_login_remember_not_saved();
         }
     }
 
@@ -287,7 +325,7 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     $notification_handler = xoops_getHandler('notification');
     $notification_handler->doLoginMaintenance($user->getVar('uid'));
 
-    redirect_header($url, 1, sprintf(_US_LOGGINGU, $user->getVar('uname')), false);
+    redirect_header($url, '' === $rememberNotice ? 1 : 5, sprintf(_US_LOGGINGU, $user->getVar('uname')) . $rememberNotice, false);
     exit();
 }
 
@@ -350,13 +388,14 @@ function xoops_login_seed_session(XoopsUser $user, string $factorGeneration, boo
  * factor: only an account with no row or a disabled one restores from a
  * cookie (an enrolled row, or one this code cannot check, refuses), and the
  * token's factor generation must be the row's, so a cookie issued before the
- * last factor change is refused. The session identifier must then change
+ * last factor change is refused. Then its device credential must be a live
+ * token row (XoopsTokenHandler::isLive()). The session identifier must then change
  * before the account is attached, so an identifier someone else chose (a
  * planted cookie, the SSL bridge's posted identifier) never becomes a signed-in
  * session, and the session starts empty, as a password sign-in does.
  *
  * The cookie is removed only when it is refused. When the check cannot be
- * made right now (no signing key, a failed factor lookup, a session
+ * made right now (no signing key, a failed factor or token lookup, a session
  * identifier that did not change) the visitor stays anonymous and the cookie
  * is kept for a later request. The cookie is never renewed here: it expires
  * 30 days after the password sign-in that issued it.
@@ -395,6 +434,20 @@ function xoops_login_restore_remembered(object $memberHandler): string
     }
     $generation = is_array($row) ? (string) $row['generation'] : '';
     if ((is_array($row) && XoopsUser2faHandler::ROW_DISABLED !== $row['state']) || !hash_equals($generation, $found['fgen'])) {
+        XoopsUserUtility::clearRememberCookie();
+
+        return 'rejected';
+    }
+    // The device credential must still be live: logout, "forget remembered
+    // devices", a newer sign-in in the same browser and a change of the
+    // account's level retire it. Checked without using it up, so the cookie
+    // keeps working until then; a store that cannot be read keeps it too.
+    $tokens = $memberHandler->getTokenHandler();
+    $live = null === $tokens ? null : $tokens->isLive((int) $user->getVar('uid'), XoopsMemberHandler::REMEMBER_SCOPE, $found['rt']);
+    if (null === $live) {
+        return 'unavailable';
+    }
+    if (false === $live) {
         XoopsUserUtility::clearRememberCookie();
 
         return 'rejected';

@@ -316,9 +316,36 @@ class XoopsSessionHandler implements
             $mintime
         );
         if ($this->db->exec($sql)) {
-            return (int)$this->db->getAffectedRows();
+            $deleted = (int)$this->db->getAffectedRows();
+            $this->purgeExpiredRememberRows();
+            return $deleted;
         }
         return false;
+    }
+
+    /**
+     * Delete a bounded batch of remember-me token rows past their lifetime.
+     *
+     * Runs with session garbage collection, off the sign-in path. Every such
+     * row was issued with an expiry of issue + lifetime, so a row issued
+     * longer ago than that has expired (or was used); other token scopes are
+     * not touched. A failure here never affects session handling.
+     *
+     * @return void
+     */
+    private function purgeExpiredRememberRows(): void
+    {
+        if (!($this->db instanceof XoopsMySQLDatabase)) {
+            return;
+        }
+        try {
+            require_once XOOPS_ROOT_PATH . '/class/XoopsTokenHandler.php';
+            require_once XOOPS_ROOT_PATH . '/kernel/member.php';
+            require_once XOOPS_ROOT_PATH . '/class/userutility.php';
+            (new XoopsTokenHandler($this->db))->purgeScope(XoopsMemberHandler::REMEMBER_SCOPE, XoopsUserUtility::REMEMBER_LIFETIME);
+        } catch (\Throwable $e) {
+            // ignore: the rows are deleted by a later collection
+        }
     }
 
     // --- SessionUpdateTimestampHandlerInterface (8.0+) ---

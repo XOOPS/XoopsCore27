@@ -32,6 +32,9 @@ require_once __DIR__ . '/user2fa.php';
  */
 class XoopsMemberHandler
 {
+    /** Token scope of the remembered-device credentials ("remember me" cookies). */
+    public const REMEMBER_SCOPE = 'rememberme';
+
     // Security constants
     private const BIDI_CONTROL_REGEX = '/[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
     private const SENSITIVE_PARAMS = [
@@ -115,6 +118,39 @@ class XoopsMemberHandler
     protected static function tokenHandlerFor(XoopsDatabase $db): ?XoopsTokenHandler
     {
         return $db instanceof XoopsMySQLDatabase ? new XoopsTokenHandler($db) : null;
+    }
+
+    /**
+     * The token store of this handler's connection, for account credentials
+     * such as remembered devices.
+     *
+     * @return XoopsTokenHandler|null null when the connection is not the MySQL one
+     */
+    public function getTokenHandler(): ?XoopsTokenHandler
+    {
+        return $this->tokenHandler;
+    }
+
+    /**
+     * Stop every remembered device of an account from signing in automatically.
+     *
+     * Each remember-me cookie is a token row; this marks every live one used.
+     * Sessions those cookies already opened are not ended: they keep their
+     * normal lifetime.
+     *
+     * @param int $uid the account
+     * @return bool true when the store was updated (also when no row was live), false when it could not be
+     */
+    public function forgetRememberedDevices(int $uid): bool
+    {
+        if ($uid < 1 || null === $this->tokenHandler) {
+            return false;
+        }
+        try {
+            return $this->tokenHandler->revokeByScope($uid, self::REMEMBER_SCOPE);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
@@ -316,7 +352,90 @@ class XoopsMemberHandler
      */
     public function insertUser(XoopsUser $user, $force = false)
     {
+        // A change of level (activation, deactivation, either admin form,
+        // Protector) forgets the account's remembered devices: a cookie issued
+        // before the account was deactivated must not work again once it is
+        // reactivated. They are forgotten before the save, so a reactivated
+        // account does not become eligible while the devices this forget saw
+        // are still live; should the save then fail, they are forgotten all
+        // the same. When they cannot be forgotten, a save that activates an
+        // inactive account is refused; any other change of level goes ahead,
+        // since an inactive account cannot restore and its activation forgets
+        // the devices then. A password sign-in already past its level check
+        // when the forget runs can still store a device after it, for the same
+        // reason harmless.
+        if (!$user->isNew() && !empty($user->vars['level']['changed'])) {
+            $uid = (int) $user->getVar('uid');
+            if ([] !== $this->forgetDevicesForLevelChange([$uid])
+                && 0 != $user->getVar('level') && $this->isStoredInactive($uid)
+            ) {
+                self::reportLevelChange('Account ' . $uid . ' was not activated: its remembered devices could not be forgotten');
+                return false;
+            }
+        }
+
         return $this->userHandler->insert($user, $force);
+    }
+
+    /**
+     * Forget the remembered devices of accounts whose level is being changed.
+     *
+     * Every account is tried; each failure is reported, never thrown at the
+     * caller, which decides whether the change of level may go ahead.
+     *
+     * @param int[] $uids the accounts
+     * @return int[] the accounts whose devices could not be forgotten
+     */
+    private function forgetDevicesForLevelChange(array $uids): array
+    {
+        if (null === $this->tokenHandler) {
+            return [];  // no token store, so nothing is remembered
+        }
+        $failed = [];
+        foreach ($uids as $uid) {
+            if (!$this->forgetRememberedDevices($uid)) {
+                $failed[] = $uid;
+                self::reportLevelChange('Could not forget the remembered devices of account ' . $uid . ' after a change of its level');
+            }
+        }
+
+        return $failed;
+    }
+
+    /**
+     * Whether the stored account is inactive, as the database holds it now.
+     *
+     * Read past the getUser() cache, which may hold the very object being
+     * saved. An account that cannot be read counts as inactive.
+     *
+     * @param int $uid the account
+     * @return bool
+     */
+    private function isStoredInactive(int $uid): bool
+    {
+        try {
+            $rows = $this->userHandler->getAll(new Criteria('uid', $uid), ['level'], false, false);
+        } catch (\Throwable $e) {
+            return true;
+        }
+
+        return !isset($rows[0]['level']) || 0 == $rows[0]['level'];
+    }
+
+    /**
+     * Report a remembered-device failure during a change of level.
+     *
+     * @param string $message what failed
+     * @return void
+     */
+    private static function reportLevelChange(string $message): void
+    {
+        try {
+            trigger_error($message, E_USER_WARNING);
+        } catch (\Throwable $e) {
+            // A strict error handler may turn the warning into an exception;
+            // the report is best effort and must not stop the caller.
+        }
     }
 
     /**
@@ -641,6 +760,48 @@ class XoopsMemberHandler
      */
     public function updateUsersByField($fieldName, $fieldValue, $criteria = null)
     {
+        // A bulk change of level forgets the remembered devices of every account
+        // whose level it changes, as insertUser() does, before the update, and
+        // is refused, as there, when it would activate an inactive account
+        // whose devices could not be forgotten, or when the accounts cannot be
+        // listed at all. The listing pages nothing: $changing carries no limit
+        // of its own, and updateAll() reads only the WHERE clause either.
+        // The column name is matched as MySQL matches it, and the level is
+        // taken only as an integer, so the decision, the listing and the write
+        // all use the value the column will hold.
+        if (is_string($fieldName) && 'level' === strtolower($fieldName) && null !== $this->tokenHandler) {
+            $level = filter_var($fieldValue, FILTER_VALIDATE_INT);
+            if (false === $level) {
+                self::reportLevelChange('A change of level to a value that is not an integer was refused');
+                return false;
+            }
+            $fieldName  = 'level';
+            $fieldValue = $level;
+            $activating = 0 !== $level;
+            $changing = new CriteriaCompo(new Criteria('level', (string) $fieldValue, '<>'));
+            if ($criteria instanceof CriteriaElement) {
+                $changing->add($criteria);
+            }
+            try {
+                $levels = array_map(
+                    static fn ($row): int => (int) ($row['level'] ?? 0),
+                    $this->userHandler->getAll($changing, ['uid', 'level'], false, true)
+                );
+            } catch (\Throwable $e) {
+                self::reportLevelChange('Could not list the accounts whose remembered devices a change of level should forget');
+                if ($activating) {
+                    return false;
+                }
+                $levels = [];
+            }
+            foreach ($this->forgetDevicesForLevelChange(array_map('intval', array_keys($levels))) as $uid) {
+                if ($activating && 0 === $levels[$uid]) {
+                    self::reportLevelChange('Accounts were not activated: the remembered devices of account ' . $uid . ' could not be forgotten');
+                    return false;
+                }
+            }
+        }
+
         return $this->userHandler->updateAll($fieldName, $fieldValue, $criteria);
     }
 
@@ -654,12 +815,22 @@ class XoopsMemberHandler
         if ($user->getVar('level') != 0) {
             return true;
         }
+        $actkey = $user->getVar('actkey', 'n');
         $user->setVar('level', 1);
 
         // Clear activation key to make the activation link one-time-use
         $user->setVar('actkey', '');
 
-        return $this->userHandler->insert($user, true);
+        // Through insertUser(), which forgets the remembered devices on a change of level.
+        if ($this->insertUser($user, true)) {
+            return true;
+        }
+        // Not saved: the object goes back to the stored, inactive state, so a
+        // retry with it runs the activation again instead of returning early.
+        $user->setVar('level', 0);
+        $user->setVar('actkey', $actkey);
+
+        return false;
     }
 
     /**

@@ -20,6 +20,14 @@ use Xoops\Upgrade\XoopsUpgrade;
  *  1. datahtaccess — replace the Apache 2.2-only xoops_data/.htaccess with the form
  *                    that works on Apache 2.2 and 2.4.
  *  2. bootstrapassets — remove retired wizard and editor assets. Theme cleanup is a separate webmaster action.
+ *  3. tokensscopeindex — add idx_scope_issued(scope, issued_at) to the tokens table.
+ *
+ * Why tokensscopeindex: session garbage collection deletes expired remember-me rows with
+ * "DELETE ... WHERE issued_at < ? AND scope = 'rememberme' LIMIT 500"
+ * (XoopsTokenHandler::purgeScope()). Through idx_issued_at alone it reads every old row
+ * of every scope, recovery codes included, which never expire; the composite index reads
+ * only the rows it deletes. idx_issued_at stays for purgeExpired(), which reads all scopes.
+ * A fresh install creates the same index (install/sql/mysql.structure.sql).
  *
  * Why: xoops_data/.htaccess shipped as "order deny,allow / deny from all". Apache 2.4
  * without mod_access_compat answers that with HTTP 500 instead of 403. It still refuses
@@ -70,6 +78,12 @@ class Upgrade_275 extends XoopsUpgrade
 
 HTACCESS;
 
+    /** Name of the tokens index purgeScope() reads. */
+    private const TOKENS_INDEX = 'idx_scope_issued';
+
+    /** Its columns, in index order: the scope is matched, the age is a range. */
+    private const TOKENS_INDEX_COLUMNS = ['scope', 'issued_at'];
+
     /** Session key set when the file could not be written and the admin was told. */
     private const SKIP_KEY = 'xoops_upgrade_275_datahtaccess_skipped';
 
@@ -111,7 +125,7 @@ HTACCESS;
         parent::__construct($db, $control, basename(__DIR__));
         // An installed translation may predate the optional theme cleanup.
         require_once dirname(__DIR__) . '/language/english/upd_2.7.4-to-2.7.5.php';
-        $this->tasks = ['datahtaccess', 'bootstrapassets'];
+        $this->tasks = ['datahtaccess', 'bootstrapassets', 'tokensscopeindex'];
     }
 
     // =========================================================================
@@ -505,6 +519,156 @@ HTACCESS;
             return null;
         }
         return PHP_OS_FAMILY === 'Windows' ? strcasecmp($actual, $dir) === 0 : $actual === $dir;
+    }
+
+    // =========================================================================
+    // Task 3: tokensscopeindex
+    // =========================================================================
+
+    /**
+     * Does the tokens table carry idx_scope_issued(scope, issued_at)?
+     *
+     * Verified by shape (a plain, full-column index on these columns in this order),
+     * not by name: another shape does not serve the cleanup's statement.
+     *
+     * @return bool true when the index is in place
+     */
+    public function check_tokensscopeindex(): bool
+    {
+        return self::TOKENS_INDEX_COLUMNS === $this->indexColumns($this->db->prefix('tokens'), self::TOKENS_INDEX);
+    }
+
+    /**
+     * Add idx_scope_issued, rebuilding an index of that name in another shape.
+     *
+     * idx_issued_at stays: purgeExpired() reads every scope by age through it.
+     *
+     * @return bool true when the index is in place afterwards
+     */
+    public function apply_tokensscopeindex(): bool
+    {
+        $table    = $this->db->prefix('tokens');
+        $columns  = $this->indexColumns($table, self::TOKENS_INDEX);
+        // Derived from the constant, so apply_ cannot build a shape check_ rejects.
+        $addIndex = 'ALTER TABLE `' . $table . '` ADD INDEX `' . self::TOKENS_INDEX . '` (`'
+                  . implode('`, `', self::TOKENS_INDEX_COLUMNS) . '`)';
+
+        if (null === $columns) {
+            // No blind DDL: without the schema, an ADD could hit an index that exists.
+            $this->logError(_XOOPS_UPGRADE_275_TOKENS_INDEX_UNREADABLE, $this->escapeForLog($table), $this->escapeForLog($addIndex . ';'));
+            return false;
+        }
+        if (self::TOKENS_INDEX_COLUMNS === $columns) {
+            return true;
+        }
+        // indexColumns() filters by shape, so a UNIQUE or prefixed index of this name reads
+        // as absent; its name is still taken, and ADD would fail on the duplicate.
+        $dropIndex = 'ALTER TABLE `' . $table . '` DROP INDEX `' . self::TOKENS_INDEX . '`';
+        if ($this->indexExists($table, self::TOKENS_INDEX)) {
+            $this->ddl($dropIndex);
+        }
+        $this->ddl($addIndex);
+        // Verified as check_ verifies, which also accepts an index a concurrent run added.
+        if (self::TOKENS_INDEX_COLUMNS === $this->indexColumns($table, self::TOKENS_INDEX)) {
+            return true;
+        }
+        // What is left to do, from the table as it is now: the DROP may have run.
+        $manual = ($this->indexExists($table, self::TOKENS_INDEX) ? $dropIndex . '; ' : '') . $addIndex . ';';
+        $this->logError(_XOOPS_UPGRADE_275_TOKENS_INDEX_NOT_ADDED, $this->escapeForLog($table), $this->escapeForLog($manual));
+
+        return false;
+    }
+
+    /**
+     * Which columns does $indexName cover on $table, in index order?
+     *
+     * Only a plain (NON_UNIQUE = 1), BTREE index of full columns counts, judged on every
+     * part of it: a UNIQUE index of the same name would refuse two tokens of one scope
+     * issued in the same second, and an index led by a prefixed column, say
+     * (hash(8), scope, issued_at), does not serve the cleanup. Any other index of this
+     * name reads as [], like a missing one.
+     *
+     * @param string $table     fully prefixed table name
+     * @param string $indexName index to inspect
+     * @return list<string>|null null when the schema cannot be read, [] when no such index
+     */
+    private function indexColumns(string $table, string $indexName): ?array
+    {
+        $result = $this->read(
+            'SELECT COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART FROM information_schema.STATISTICS'
+            . ' WHERE TABLE_SCHEMA = DATABASE()'
+            . " AND TABLE_NAME = '" . $this->db->escape($table) . "'"
+            . " AND INDEX_NAME = '" . $this->db->escape($indexName) . "'"
+            . ' ORDER BY SEQ_IN_INDEX'
+        );
+        if (!$this->db->isResultSet($result)) {
+            return null;
+        }
+        $columns = [];
+        while (is_array($row = $this->db->fetchRow($result))) {
+            if (1 !== (int) $row[1] || 'BTREE' !== strtoupper((string) $row[2]) || null !== $row[3]) {
+                return [];
+            }
+            $columns[] = (string) $row[0];
+        }
+
+        return $columns;
+    }
+
+    /**
+     * Is the name $indexName taken on $table, whatever the index's shape?
+     *
+     * @param string $table     fully prefixed table name
+     * @param string $indexName index to look for
+     * @return bool false also when the schema cannot be read
+     */
+    private function indexExists(string $table, string $indexName): bool
+    {
+        $result = $this->read(
+            'SELECT COUNT(*) FROM information_schema.STATISTICS'
+            . ' WHERE TABLE_SCHEMA = DATABASE()'
+            . " AND TABLE_NAME = '" . $this->db->escape($table) . "'"
+            . " AND INDEX_NAME = '" . $this->db->escape($indexName) . "'"
+        );
+        if (!$this->db->isResultSet($result)) {
+            return false;
+        }
+        $row = $this->db->fetchRow($result);
+
+        return is_array($row) && (int) $row[0] > 0;
+    }
+
+    /**
+     * Run a read; a statement that throws (mysqli strict mode) reads as a failed one.
+     *
+     * @param string $sql the statement
+     * @return mixed the result, false on failure
+     */
+    private function read(string $sql): mixed
+    {
+        try {
+            return $this->db->query($sql);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Run a DDL statement whose outcome the caller verifies from the schema afterwards.
+     *
+     * A statement that throws (mysqli strict mode) is treated as one that failed, so the
+     * verification and the report to the administrator still run.
+     *
+     * @param string $sql the statement
+     * @return void
+     */
+    private function ddl(string $sql): void
+    {
+        try {
+            $this->db->exec($sql);
+        } catch (\Throwable $e) {
+            // the caller re-reads the schema and reports what is left to do
+        }
     }
 }
 

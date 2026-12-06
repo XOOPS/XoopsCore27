@@ -918,4 +918,77 @@ class XoopsTokenHandlerTest extends KernelTestCase
 
         $this->assertFalse((new XoopsTokenHandler($db))->purgeScope($scope, $age, $limit));
     }
+
+    /* ========================================================
+     * revokeByScopeForUids()
+     * ====================================================== */
+
+    /**
+     * @param list<string>                     $statements
+     * @param \Closure(string, int): bool|null $answer     what statement N (counted from 0) answers or throws
+     */
+    private function recordingHandler(array &$statements, ?\Closure $answer = null): XoopsTokenHandler
+    {
+        $db = $this->createMockDatabase();
+        $db->method('exec')->willReturnCallback(static function (string $sql) use (&$statements, $answer) {
+            $statements[] = $sql;
+            return null === $answer ? true : $answer($sql, count($statements) - 1);
+        });
+
+        return new XoopsTokenHandler($db);
+    }
+
+    #[Test]
+    public function revokeByScopeForUidsRevokesFiveHundredAccountsPerStatement(): void
+    {
+        $statements = [];
+        $handler    = $this->recordingHandler($statements);
+
+        $this->assertSame([], $handler->revokeByScopeForUids(range(1, 1001), 'rememberme'));
+
+        $this->assertCount(3, $statements);
+        $this->assertMatchesRegularExpression(
+            "/^UPDATE `xoops_tokens` SET `used_at` = \\d+ WHERE `scope` = 'rememberme' AND `used_at` = 0 AND `uid` IN \\(/",
+            $statements[0]
+        );
+        $this->assertStringEndsWith('`uid` IN (' . implode(', ', range(1, 500)) . ')', $statements[0]);
+        $this->assertStringEndsWith('`uid` IN (' . implode(', ', range(501, 1000)) . ')', $statements[1]);
+        $this->assertStringEndsWith('`uid` IN (1001)', $statements[2]);
+    }
+
+    #[Test]
+    public function revokeByScopeForUidsReportsEveryAccountOfAFailedBatchAndTriesTheRest(): void
+    {
+        $statements = [];
+        $handler    = $this->recordingHandler($statements, static function (string $sql, int $n): bool {
+            if (1 === $n) {
+                return false;
+            }
+            if (2 === $n) {
+                throw new \mysqli_sql_exception('Lock wait timeout exceeded');
+            }
+            return true;
+        });
+
+        $failed = $handler->revokeByScopeForUids(range(1, 1600), 'rememberme');
+
+        // which of a failed batch's accounts were revoked is unknown, so all of them count as failed
+        $this->assertSame(range(501, 1500), $failed);
+        $this->assertCount(4, $statements, 'a failed batch does not stop the ones after it');
+    }
+
+    #[Test]
+    public function revokeByScopeForUidsTakesEachPositiveAccountOnce(): void
+    {
+        $statements = [];
+        $handler    = $this->recordingHandler($statements);
+
+        $this->assertSame([], $handler->revokeByScopeForUids([9, '7', 9, 0, -3], 'rememberme'));
+        $this->assertCount(1, $statements);
+        $this->assertStringEndsWith('`uid` IN (9, 7)', $statements[0]);
+
+        $this->assertSame([], $handler->revokeByScopeForUids([0, -1], 'rememberme'));
+        $this->assertSame([], $handler->revokeByScopeForUids([], 'rememberme'));
+        $this->assertCount(1, $statements, 'no account, no statement');
+    }
 }

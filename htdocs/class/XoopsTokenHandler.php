@@ -38,6 +38,9 @@ final class XoopsTokenHandler
     /** @var int Minimum TTL floor in seconds */
     private const MIN_TTL = 60;
 
+    /** @var int Most users one statement of revokeByScopeForUids() revokes */
+    public const REVOKE_BATCH = 500;
+
     /**
      * expires_at written for a token that never expires (a null ttl).
      *
@@ -253,6 +256,46 @@ final class XoopsTokenHandler
             $uid,
             $this->db->quote($scope)
         ));
+    }
+
+    /**
+     * Revoke all unused tokens of one scope for many users, one statement per batch of users.
+     *
+     * For changes that touch many accounts at once, such as a bulk change of level. Each
+     * batch is tried even when an earlier one failed; a batch that fails, or throws as
+     * mysqli strict mode does, reports every user in it, since which of its rows were
+     * revoked is unknown. Users below 1 are skipped; each user is taken once.
+     *
+     * @param array<int|string> $uids  User IDs
+     * @param string            $scope Token scope
+     *
+     * @return list<int> the users of the batches that failed, empty when every batch ran
+     */
+    public function revokeByScopeForUids(array $uids, string $scope): array
+    {
+        $uids   = array_values(array_unique(array_filter(array_map('intval', $uids), static fn (int $uid): bool => $uid > 0)));
+        $table  = $this->db->prefix('tokens');
+        $now    = time();
+        $failed = [];
+        foreach (array_chunk($uids, self::REVOKE_BATCH) as $batch) {
+            try {
+                $revoked = (bool) $this->db->exec(sprintf(
+                    'UPDATE `%s` SET `used_at` = %d'
+                    . ' WHERE `scope` = %s AND `used_at` = 0 AND `uid` IN (%s)',
+                    $table,
+                    $now,
+                    $this->db->quote($scope),
+                    implode(', ', $batch)
+                ));
+            } catch (\Throwable $e) {
+                $revoked = false;
+            }
+            if (!$revoked) {
+                array_push($failed, ...$batch);
+            }
+        }
+
+        return $failed;
     }
 
     /**

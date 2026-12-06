@@ -331,8 +331,10 @@ try {
         $plan = false;
     }
     $plan = ($plan ?: $site->db()->query('EXPLAIN ' . $statement))->fetch_assoc();
-    authCheck(str_contains(($plan['key'] ?? '') . ',' . ($plan['possible_keys'] ?? ''), 'idx_issued_at'), 'The cleanup cannot use the issued_at index: ' . json_encode($plan));
-    echo "PASS: the cleanup statement can use the issued_at index\n";
+    authCheck(str_contains(($plan['key'] ?? '') . ',' . ($plan['possible_keys'] ?? ''), 'idx_scope_issued'), 'The cleanup cannot use the scope and issued_at index: ' . json_encode($plan));
+    $parts = $site->db()->query("SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS parts FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{$site->prefix}_tokens' AND INDEX_NAME = 'idx_scope_issued'")->fetch_assoc()['parts'] ?? '';
+    authCheck('scope,issued_at' === $parts, 'idx_scope_issued does not cover (scope, issued_at): ' . $parts);
+    echo "PASS: the cleanup statement can use the scope and issued_at index\n";
 } catch (Throwable $e) {
     $status = 1;
     fwrite(STDERR, $e->getMessage() . "\n");

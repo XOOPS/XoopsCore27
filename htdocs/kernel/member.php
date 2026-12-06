@@ -35,6 +35,9 @@ class XoopsMemberHandler
     /** Token scope of the remembered-device credentials ("remember me" cookies). */
     public const REMEMBER_SCOPE = 'rememberme';
 
+    /** Most accounts one update of an activating bulk change of level writes. */
+    private const LEVEL_BATCH = 500;
+
     // Security constants
     private const BIDI_CONTROL_REGEX = '/[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
     private const SENSITIVE_PARAMS = [
@@ -380,8 +383,9 @@ class XoopsMemberHandler
     /**
      * Forget the remembered devices of accounts whose level is being changed.
      *
-     * Every account is tried; each failure is reported, never thrown at the
-     * caller, which decides whether the change of level may go ahead.
+     * One statement per batch of accounts; every batch is tried. A failure is
+     * reported once, never thrown at the caller, which decides whether the
+     * change of level may go ahead.
      *
      * @param int[] $uids the accounts
      * @return int[] the accounts whose devices could not be forgotten
@@ -391,12 +395,12 @@ class XoopsMemberHandler
         if (null === $this->tokenHandler) {
             return [];  // no token store, so nothing is remembered
         }
-        $failed = [];
-        foreach ($uids as $uid) {
-            if (!$this->forgetRememberedDevices($uid)) {
-                $failed[] = $uid;
-                self::reportLevelChange('Could not forget the remembered devices of account ' . $uid . ' after a change of its level');
-            }
+        $failed = $this->tokenHandler->revokeByScopeForUids($uids, self::REMEMBER_SCOPE);
+        if ([] !== $failed) {
+            $named = 1 === count($failed)
+                ? 'account ' . $failed[0]
+                : count($failed) . ' accounts (' . implode(', ', array_slice($failed, 0, 10)) . (count($failed) > 10 ? ', ...' : '') . ')';
+            self::reportLevelChange('Could not forget the remembered devices of ' . $named . ' after a change of level');
         }
 
         return $failed;
@@ -766,6 +770,9 @@ class XoopsMemberHandler
         // whose devices could not be forgotten, or when the accounts cannot be
         // listed at all. The listing pages nothing: $changing carries no limit
         // of its own, and updateAll() reads only the WHERE clause either.
+        // An activating change then writes only the listed accounts still at
+        // their listed level (writeListedLevels()); a deactivation is the
+        // caller's single update, which protects whatever it reaches.
         // The column name is matched as MySQL matches it, and the level is
         // taken only as an integer, so the decision, the listing and the write
         // all use the value the column will hold.
@@ -773,6 +780,12 @@ class XoopsMemberHandler
             $level = filter_var($fieldValue, FILTER_VALIDATE_INT);
             if (false === $level) {
                 self::reportLevelChange('A change of level to a value that is not an integer was refused');
+                return false;
+            }
+            // updateAll() takes only a CriteriaElement; the listing and the writes
+            // below must not drop anything else and so reach every account.
+            if (null !== $criteria && !($criteria instanceof CriteriaElement)) {
+                self::reportLevelChange('A change of level with criteria that are not a CriteriaElement was refused');
                 return false;
             }
             $fieldName  = 'level';
@@ -800,9 +813,58 @@ class XoopsMemberHandler
                     return false;
                 }
             }
+            if ($activating) {
+                return $this->writeListedLevels($levels, $level, $criteria);
+            }
         }
 
         return $this->userHandler->updateAll($fieldName, $fieldValue, $criteria);
+    }
+
+    /**
+     * Write an activating change of level to the listed accounts that are still as listed.
+     *
+     * Each write is limited to accounts still at the level the listing read, so
+     * an account whose level changed after its devices were forgotten (one
+     * deactivated meanwhile, its devices perhaps still live) no longer matches
+     * and is not activated; nor is one the caller's criteria no longer select.
+     * One update per listed level and batch of accounts; every batch is tried.
+     * The users table is MyISAM, so there is no transaction: a failed batch
+     * leaves the others written, and the change is reported as failed.
+     *
+     * @param array<int, int>      $levels   uid => level as listed
+     * @param int                  $level    the new level, not 0
+     * @param CriteriaElement|null $criteria the caller's criteria
+     * @return bool true when every write ran
+     */
+    private function writeListedLevels(array $levels, int $level, $criteria): bool
+    {
+        $byLevel = [];
+        foreach ($levels as $uid => $listed) {
+            $byLevel[$listed][] = (int) $uid;
+        }
+        $written = true;
+        foreach ($byLevel as $listed => $uids) {
+            foreach (array_chunk($uids, self::LEVEL_BATCH) as $batch) {
+                $still = new CriteriaCompo(new Criteria('uid', $batch, 'IN'));
+                $still->add(new Criteria('level', (string) $listed));
+                if ($criteria instanceof CriteriaElement) {
+                    $still->add($criteria);
+                }
+                try {
+                    $batchWritten = (bool) $this->userHandler->updateAll('level', $level, $still);
+                } catch (\Throwable $e) {
+                    // mysqli strict mode throws; the batches after this one still run
+                    $batchWritten = false;
+                }
+                if (!$batchWritten) {
+                    self::reportLevelChange('A change of level could not be written to ' . count($batch) . ' of the accounts it was to activate');
+                    $written = false;
+                }
+            }
+        }
+
+        return $written;
     }
 
     /**

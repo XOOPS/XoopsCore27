@@ -934,16 +934,18 @@ class XoopsUserUtilityTest extends TestCase
     }
 
     /**
-     * A token signed with the stored key; $claims override the issued ones.
+     * A token signed with the stored key; $claims override the issued ones,
+     * and the claims named in $omit are left out altogether.
      *
      * @param array<string, mixed> $claims
+     * @param list<string>         $omit
      */
-    private static function token(array $claims = [], int $lifetime = 3600, string $key = self::STORED_KEY): string
+    private static function token(array $claims = [], int $lifetime = 3600, string $key = self::STORED_KEY, array $omit = []): string
     {
         $snapshot = self::storedKey($key);
         $issued   = ['uid' => 5, 'pfp' => \XoopsUserUtility::rememberFingerprint(self::account(), $key), 'fgen' => '', 'rt' => self::RT];
 
-        return \Xmf\Jwt\TokenFactory::build($snapshot, $claims + $issued, $lifetime);
+        return \Xmf\Jwt\TokenFactory::build($snapshot, array_diff_key($claims + $issued, array_flip($omit)), $lifetime);
     }
 
     public function testReadRememberClaimsRefusesAMalformedTokenWithoutThrowing(): void
@@ -1004,7 +1006,8 @@ class XoopsUserUtilityTest extends TestCase
             'factor claim not a string'    => [static fn (): array => [self::token(['fgen' => 1]), $members()]],
             'factor claim null'            => [static fn (): array => [self::token(['fgen' => null]), $members()]],
             // issued before 2.7.5: no device row a logout or "forget" could retire
-            'device credential missing'    => [static fn (): array => [self::token(['rt' => null]), $members()]],
+            'device credential missing'    => [static fn (): array => [self::token(omit: ['rt']), $members()]],
+            'device credential null'       => [static fn (): array => [self::token(['rt' => null]), $members()]],
             'device credential not a string' => [static fn (): array => [self::token(['rt' => [self::RT]]), $members()]],
             'device credential too short'  => [static fn (): array => [self::token(['rt' => substr(self::RT, 1)]), $members()]],
             'device credential too long'   => [static fn (): array => [self::token(['rt' => self::RT . 'x']), $members()]],
@@ -1329,7 +1332,8 @@ class XoopsUserUtilityTest extends TestCase
             'uid claim as a string'   => [static fn (): array => ['xoops_user', self::token(['uid' => '5']), 5]],
             'tampered signature'      => [static fn (): array => ['xoops_user', self::token() . 'x', 5]],
             // (an expired cookie of the account's own is still handed to verify(): its row expired with it, so that is a no-op)
-            'issued before 2.7.5'     => [static fn (): array => ['xoops_user', self::token(['rt' => null]), 5]],
+            'issued before 2.7.5'     => [static fn (): array => ['xoops_user', self::token(omit: ['rt']), 5]],
+            'credential claim null'   => [static fn (): array => ['xoops_user', self::token(['rt' => null]), 5]],
             'malformed credential'    => [static fn (): array => ['xoops_user', self::token(['rt' => 'short']), 5]],
         ];
     }

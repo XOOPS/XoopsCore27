@@ -145,3 +145,4 @@ define('_US_FORGETDEVICES_DONE', 'Your remembered devices have been forgotten. E
 define('_US_FORGETDEVICES_FAILED', 'Your remembered devices could not be forgotten. Please try again later.');
 define('_US_REMEMBER_NOT_CLEARED', 'A remembered sign-in on this device could not be cleared on the server. Its owner can stop it with "Forget remembered devices" in their account settings.');
 define('_US_LOGOUT_UNCONFIRMED', 'This device is logged out, but the site could not confirm that its remembered sign-in was cancelled. If you think the cookie was copied, use "Forget remembered devices" or change your password.');
+define('_US_REMEMBER_NOT_SAVED', 'You are signed in, but this device could not be remembered. You will be asked for your password next time.');

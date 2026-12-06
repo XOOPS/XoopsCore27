@@ -222,7 +222,7 @@ final class XoopsTokenHandler
                 $this->db->quote(hash('sha256', $rawToken)),
                 time()
             ));
-            if (!$this->db->isResultSet($result)) {
+            if (!$this->db->isResultSet($result) || !($result instanceof \mysqli_result)) {
                 return null;
             }
 

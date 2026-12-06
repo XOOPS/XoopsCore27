@@ -143,6 +143,25 @@ final class LoginSessionBehaviourTest extends TestCase
         self::assertNotContains('event:core.behavior.user.login:uid=5', $GLOBALS['sandboxLog']);
     }
 
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function aCompletionThatCannotRotateStillReportsTheCookieTheChallengeCouldNotRetire(): void
+    {
+        $GLOBALS['sandboxRotate'] = false;
+        $fn = self::NS . '\\xoops_login_establish_session';
+        foreach ([false => true, true => false] as $retired => $warned) {
+            $_SESSION = ['xoopsUserId' => 'stale'];
+            try {
+                $fn($this->user(), false, '', null, (bool) $retired);
+                self::fail('expected a redirect');
+            } catch (RedirectHeaderException $e) {
+                self::assertStringStartsWith(_US_2FA_UNAVAILABLE, $e->getMessage());
+                self::assertSame($warned, str_contains($e->getMessage(), 'could not be cleared'), var_export((bool) $retired, true));
+            }
+        }
+    }
+
     /** @return array<string, array{array<string, string>, bool}> headers => refused */
     public static function signInRequestHeaders(): array
     {
@@ -476,10 +495,9 @@ final class LoginSessionBehaviourTest extends TestCase
             $fn($this->user(), 'enrolled', 'gen-1', true, '');
             self::fail('expected a redirect');
         } catch (RedirectHeaderException $e) {
-            // said before the challenge too: the visitor may abandon it
-            self::assertSame(5, $e->time);
-            self::assertStringStartsWith(_US_2FA_PROMPT . '<br>', $e->getMessage());
-            self::assertStringContainsString('could not be cleared', $e->getMessage());
+            // said once, by the challenge page the record leads to, not also by this redirect
+            self::assertSame(1, $e->time);
+            self::assertSame(_US_2FA_PROMPT, $e->getMessage());
         }
         self::assertFalse($_SESSION['xoops2faPending']['retired']);
         self::assertCount(2, array_keys($GLOBALS['sandboxLog'], 'setcookie:xoops_user:expire', true), 'removed from the browser all the same');
@@ -630,7 +648,21 @@ final class LoginSessionBehaviourTest extends TestCase
         $log = $GLOBALS['sandboxLog'];
         self::assertContains('issueRemember:5:', $log);
         self::assertCount(2, array_keys($log, 'setcookie:xoops_user:expire', true));
-        self::assertSame(1, $e->time, 'nothing to report: the server holds no cookie of this browser');
+        // the server holds no cookie of this browser, but the visitor asked to be remembered and is told it was not
+        self::assertSame(5, $e->time);
+        self::assertStringContainsString('could not be remembered', $e->getMessage());
+        self::assertStringNotContainsString('could not be cleared', $e->getMessage());
+    }
+
+    #[Test]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function anUntickedSignInIsNotToldItWasNotRemembered(): void
+    {
+        $GLOBALS['sandboxIssued'] = false;
+        $e = $this->establish($this->user(), false);
+        self::assertSame(1, $e->time);
+        self::assertStringNotContainsString('could not be remembered', $e->getMessage());
     }
 
     #[Test]

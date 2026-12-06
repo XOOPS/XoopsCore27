@@ -102,7 +102,9 @@ function xoops_logout_perform(): never
     // too, so a copy of it stops working. This device is logged out either
     // way; when the server could not confirm it, the visitor is told.
     xoops_load('XoopsUserUtility');
-    $retired = XoopsUserUtility::retirePresentedRemember($uid, xoops_getHandler('member'));
+    /** @var XoopsMemberHandler $memberHandler */
+    $memberHandler = xoops_getHandler('member');
+    $retired       = XoopsUserUtility::retirePresentedRemember($uid, $memberHandler);
 
     // Regenerate a new session id and destroy old session
     $GLOBALS['sess_handler']->regenerate_id(true);

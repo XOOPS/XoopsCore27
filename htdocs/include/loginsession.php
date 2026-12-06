@@ -156,6 +156,20 @@ function xoops_login_remember_not_cleared(): string
 }
 
 /**
+ * The notice for a "remember me" request the server could not honor.
+ *
+ * Read with a fallback: a translation pack from before 2.7.5 lacks the constant.
+ *
+ * @return string
+ */
+function xoops_login_remember_not_saved(): string
+{
+    return defined('_US_REMEMBER_NOT_SAVED')
+        ? _US_REMEMBER_NOT_SAVED
+        : 'You are signed in, but this device could not be remembered. You will be asked for your password next time.';
+}
+
+/**
  * Park an authenticated login behind the second factor.
  *
  * The session is regenerated and emptied so nothing of a previous session
@@ -179,7 +193,9 @@ function xoops_login_begin_challenge(XoopsUser $user, string $state, string $gen
     // sign-in without a challenge does: the completion no longer sees it.
     // Whether that was confirmed travels with the pending login, so the
     // completion can say so.
-    $presentedRetired = XoopsUserUtility::retirePresentedRemember((int) $user->getVar('uid'), xoops_getHandler('member'), anyAccount: true);
+    /** @var XoopsMemberHandler $memberHandler */
+    $memberHandler    = xoops_getHandler('member');
+    $presentedRetired = XoopsUserUtility::retirePresentedRemember((int) $user->getVar('uid'), $memberHandler, anyAccount: true);
     XoopsUserUtility::clearRememberCookie();
     if (!$GLOBALS['sess_handler']->regenerate_id(true)) {
         $_SESSION = [];
@@ -200,8 +216,10 @@ function xoops_login_begin_challenge(XoopsUser $user, string $state, string $gen
         'redirect'   => $redirect,
         'retired'    => $presentedRetired,
     ];
-    // Said here as well as on completion: a visitor may never complete the challenge.
-    redirect_header(XOOPS_URL . '/user.php?op=2fa', $presentedRetired ? 1 : 5, _US_2FA_PROMPT . ($presentedRetired ? '' : '<br>' . xoops_login_remember_not_cleared()), false);
+    // A failed retirement is said by the challenge page, on every view of it,
+    // and again on completion: a visitor may never complete the challenge, and
+    // a closed site's standalone page shows no stored redirect message.
+    redirect_header(XOOPS_URL . '/user.php?op=2fa', 1, _US_2FA_PROMPT, false);
     exit();
 }
 
@@ -223,6 +241,10 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
 {
     global $xoopsConfig;
 
+    // When the challenge could not confirm that the presented cookie was
+    // retired, every way out says so, not only success.
+    $pendingNotice = $presentedRetired ? '' : '<br>' . xoops_login_remember_not_cleared();
+
     // The factor row decides the session stamp and remember-me eligibility.
     // A completed challenge passes the generation it verified against, and
     // the row must still carry it: a reset between code consumption and this
@@ -233,7 +255,7 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     try {
         $factorRow = $factorHandler->getRow((int) $user->getVar('uid'));
     } catch (\Throwable $e) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE . $pendingNotice);
         exit();
     }
     $factorGeneration = is_array($factorRow) ? (string) $factorRow['generation'] : '';
@@ -241,14 +263,14 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
     // code cannot check is a factor too, and refuses a cookie just the same.
     $factorEnrolled   = is_array($factorRow) && XoopsUser2faHandler::ROW_DISABLED !== $factorRow['state'];
     if (null !== $verifiedGeneration && (!$factorEnrolled || !hash_equals($factorGeneration, $verifiedGeneration))) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_STARTAGAIN);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_STARTAGAIN . $pendingNotice);
         exit();
     }
 
     try {
         xoops_login_set_session($user, $factorGeneration, null !== $verifiedGeneration);
     } catch (\RuntimeException $e) {
-        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE, false);
+        redirect_header(XOOPS_URL . '/user.php', 3, _US_2FA_UNAVAILABLE . $pendingNotice, false);
         exit();
     }
 
@@ -285,6 +307,9 @@ function xoops_login_establish_session(XoopsUser $user, bool $remember, string $
         }
         if (!$retired) {
             $rememberNotice = '<br>' . xoops_login_remember_not_cleared();
+        } elseif ($remember && !$factorEnrolled && !$issued) {
+            // Asked for and allowed, but the token store could not record the device.
+            $rememberNotice = '<br>' . xoops_login_remember_not_saved();
         }
     }
 

@@ -88,13 +88,17 @@ function devicesForgetAll(InstalledSite $site, array &$jar, string $path, string
 {
     $uid = authUid($site, $jar);
     authCheck($uid !== null, $route . ': the client is not signed in');
+    // Counted before the first GET, which must forget nothing either.
+    $before = devicesLiveRows($site, $uid);
+    authCheck($before > 0, $route . ': no remembered device to forget');
+    $presented = $jar[$cookieName] ?? null;
     [$page, $at] = authFollow($site, $jar, $path);
+    authCheck(devicesLiveRows($site, $uid) === $before, $route . ': the GET that asks for confirmation forgot a device');
+    authCheck(($jar[$cookieName] ?? null) === $presented, $route . ': the GET that asks for confirmation changed this client\'s remember-me cookie');
     $form = authTokenForm($page);
     authCheck(($form['fields']['op'] ?? '') === 'forgetall', $route . ': a GET did not ask for confirmation: ' . substr(strip_tags($page['body']), 0, 500));
     $token = array_filter($form['fields'], static fn ($name) => str_starts_with($name, 'XOOPS_TOKEN'), ARRAY_FILTER_USE_KEY);
     $tokenless = array_diff_key($form['fields'], $token);
-    $before = devicesLiveRows($site, $uid);
-    authCheck($before > 0, $route . ': no remembered device to forget');
 
     authFollow($site, $jar, authWithQuery($path, $token));
     authCheck(devicesLiveRows($site, $uid) === $before, $route . ': a GET carrying a valid token forgot the devices');
@@ -129,7 +133,9 @@ try {
 
     // One deadline: the row, the token's exp and the cookie's expiry are the same second.
     $deviceA = [];
+    $sentAt = time();
     $response = authSignIn($site, $deviceA, true);
+    $receivedAt = time();
     $issued = authIssued($response, $cookieName);
     authCheck(count($issued) === 1 && authUid($site, $deviceA) === 1, 'Remembered sign-in did not issue one cookie: ' . $response['headers']);
     $claims = devicesClaims($deviceA[$cookieName]);
@@ -143,7 +149,12 @@ try {
     // response arrives, so its own expiry can lag by the request's duration.
     $cookieExpires = preg_match('/;\s*Expires=([^;]+)/i', $issued[0]['line'], $found) === 1 ? strtotime(trim($found[1])) : false;
     authCheck((int) $row['expires_at'] === $claims['exp'] && $cookieExpires === $claims['exp'], 'Row, token and cookie expire at different seconds: row ' . $row['expires_at'] . ', exp ' . $claims['exp'] . ', cookie ' . $issued[0]['line']);
-    authCheck(abs($issued[0]['expires'] - $claims['exp']) <= 2, 'The cookie\'s Max-Age does not end at the deadline: ' . $issued[0]['line']);
+    // PHP computes Max-Age when setcookie() runs and the client adds it to the time of receipt, so the
+    // client's expiry trails the deadline by at most the sign-in's duration (one second each side for rounding).
+    authCheck(
+        $issued[0]['expires'] >= $claims['exp'] - 1 && $issued[0]['expires'] <= $claims['exp'] + ($receivedAt - $sentAt) + 1,
+        'The cookie\'s Max-Age does not end at the deadline: ' . $issued[0]['line']
+    );
     authQuiet($site, 'Remembered sign-in');
     echo "PASS: one remembered sign-in stores one credential with one deadline\n";
 

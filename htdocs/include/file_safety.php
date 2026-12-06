@@ -615,8 +615,9 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
      * An absolute target is a form only on this site's origin, and a path is
      * compared as the web server decodes it. The query is read as PHP reads
      * it into $_GET; a form whose op or xoops_redirect is an array is kept.
-     * The one difference: a target past max_input_vars pairs, which PHP
-     * drops, is read all the same, so padding cannot keep a chain alive.
+     * The one difference: when PHP reads no target within max_input_vars
+     * pairs, a target past them, which PHP drops, is read all the same, so
+     * padding cannot keep a chain alive.
      * Each inner target is cleaned as Xmf\Request::getUrl() cleans the outer
      * one, again until cleaning changes nothing, so the result is exactly what
      * a request carrying it reads back: a redirect to the form with the result
@@ -663,15 +664,18 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
         // into $_GET (the last value wins, an array included). An op or a
         // target that ends up an array gives op '', which is not the form.
         // PHP stops after max_input_vars pairs (an empty pair is not counted),
-        // so an op past them is never read. The target past them is read all
-        // the same, so that padding cannot keep a chain from collapsing, which
-        // is why this does not use parse_str().
+        // so nothing past them is read. The one exception is a target past
+        // them when PHP reads none within them: it is read all the same, so
+        // that padding cannot keep a chain from collapsing, which is why this
+        // does not use parse_str().
         $readQuery = static function (string $query) use ($phpName): array {
             // read as PHP reads the setting: "1K" is 1024, not 1
-            $limit = ini_parse_quantity((string) ini_get('max_input_vars'));
+            $limit = /** @scrutinizer ignore-call */ ini_parse_quantity((string) ini_get('max_input_vars'));
             $count = 0;
             // null marks a parameter that ended up an array
-            $read = ['op' => 'main', 'xoops_redirect' => ''];
+            $read   = ['op' => 'main', 'xoops_redirect' => ''];
+            $within = false; // PHP reads a target within the limit
+            $beyond = null;  // the last target past the limit, wrapped
             foreach (explode('&', $query) as $pair) {
                 if ('' === $pair) {
                     continue;
@@ -680,9 +684,19 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
                 [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
                 $name  = $phpName(urldecode($name));
                 $field = str_ends_with($name, '[]') ? substr($name, 0, -2) : $name;
-                if (array_key_exists($field, $read) && ('op' !== $field || $count <= $limit)) {
-                    $read[$field] = ($field === $name) ? urldecode($value) : null;
+                if (!array_key_exists($field, $read)) {
+                    continue;
                 }
+                $value = ($field === $name) ? urldecode($value) : null;
+                if ($count <= $limit) {
+                    $read[$field] = $value;
+                    $within       = $within || 'xoops_redirect' === $field;
+                } elseif ('xoops_redirect' === $field) {
+                    $beyond = [$value];
+                }
+            }
+            if (!$within && null !== $beyond) {
+                $read['xoops_redirect'] = $beyond[0];
             }
 
             return in_array(null, $read, true) ? ['', ''] : [$read['op'], $read['xoops_redirect']];

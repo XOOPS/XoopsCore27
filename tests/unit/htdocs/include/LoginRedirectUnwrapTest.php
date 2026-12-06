@@ -155,6 +155,21 @@ final class LoginRedirectUnwrapTest extends TestCase
         self::assertSame('/index.php', xoops_unwrapLoginRedirect($form, 'http://localhost'));
     }
 
+    #[Test]
+    public function aTargetPhpReadsWithinMaxInputVarsIsNotReplacedPastIt(): void
+    {
+        $limit = ini_parse_quantity((string) ini_get('max_input_vars'));
+        if ($limit < 1) {
+            self::markTestSkipped('needs a max_input_vars limit of at least one pair');
+        }
+        $padding = str_repeat('p&&', $limit);
+        // PHP reads the array target within the limit, so the form is kept.
+        $array = '/user.php?xoops_redirect[]=a&' . $padding . 'xoops_redirect=%2Findex.php';
+        self::assertSame($array, xoops_unwrapLoginRedirect($array, 'http://localhost'));
+        // PHP reads the first target, not the one past the limit.
+        self::assertSame('/first.php', xoops_unwrapLoginRedirect('/user.php?xoops_redirect=%2Ffirst.php&' . $padding . 'xoops_redirect=%2Fsecond.php', 'http://localhost'));
+    }
+
     /** @return array<string, array{string, string}> source file, its own form URL */
     public static function signInForms(): array
     {

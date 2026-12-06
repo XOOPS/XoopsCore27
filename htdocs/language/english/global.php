@@ -276,3 +276,9 @@ if (!defined('_TEXT_DIRECTION')) {
 if (!defined('_RTL')) {
     define('_RTL', _TEXT_DIRECTION === 'rtl' ? '1' : '0');
 }
+
+// 2.7.5
+define('_XOBJ_ERR_LEVEL_UNREADABLE', 'The account was not saved: its current level could not be read. Please try again.');
+define('_XOBJ_ERR_LEVEL_DEVICES', 'The account was not activated: its remembered devices could not be forgotten. Please try again.');
+define('_XOBJ_ERR_LEVEL_CHANGED', 'The account was not saved: its level was changed by someone else in the meantime. Reload the account and try again.');
+define('_XOBJ_ERR_LEVEL_NOT_SAVED', 'The account could not be saved.');

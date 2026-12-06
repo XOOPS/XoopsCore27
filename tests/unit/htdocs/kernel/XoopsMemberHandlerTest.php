@@ -372,6 +372,12 @@ class XoopsMemberHandlerTest extends TestCase
         }
     }
 
+    /** A refused change of level leaves the form's message on the account. */
+    private static function assertRefusedWith(XoopsUser $user, string $constant, string $report): void
+    {
+        self::assertSame([defined($constant) ? constant($constant) : $report], $user->getErrors());
+    }
+
     public function testInsertUserForgetsTheRememberedDevicesBeforeTheLevelChangeIsSaved(): void
     {
         $sql   = [];
@@ -764,20 +770,36 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertSame('WHERE `uid` = 5', $read[0]->renderWhere());
         $this->assertSame([['level'], false, false], array_slice($read, 1));
         $this->assertStringContainsString('account 5', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_DEVICES', 'Account 5 was not activated: its remembered devices could not be forgotten');
     }
 
-    public function testInsertUserRefusesToActivateWhenTheStoredLevelCannotBeRead(): void
+    /** @return array<string, array{\Closure(): void}> what the read of the stored level answers */
+    public static function unreadableStoredLevels(): array
+    {
+        return [
+            'read fails'      => [static fn () => throw new \RuntimeException('Database query failed')],
+            'account is gone' => [static fn (): array => []],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreadableStoredLevels')]
+    public function testInsertUserRefusesToActivateWhenTheStoredLevelCannotBeRead(\Closure $read): void
     {
         $sql = [];
-        $this->wireTokenStore($sql, false);
-        $this->userHandler->method('getAll')->willThrowException(new \RuntimeException('Database query failed'));
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturnCallback($read);
         $this->userHandler->expects($this->never())->method('insert');
+        $this->userHandler->expects($this->never())->method('insertAtLevel');
         $user = self::storedAccount(5, 0);
         $user->setVar('level', 1);
 
-        [$saved] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
+        [$saved, $warnings] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
 
+        // even with a working token store: without the stored level, the save cannot be checked
         $this->assertFalse($saved);
+        $this->assertSame([], $sql, 'a refused save forgets nothing');
+        $this->assertStringContainsString('Account 5 was not saved', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_UNREADABLE', 'Account 5 was not saved: its stored level could not be read');
     }
 
     public function testInsertUserStillSavesAnActiveAccountWhoseDevicesCannotBeForgotten(): void
@@ -785,14 +807,109 @@ class XoopsMemberHandlerTest extends TestCase
         $sql = [];
         $this->wireTokenStore($sql, false);
         $this->userHandler->method('getAll')->willReturn([['level' => 1]]);
-        $this->userHandler->expects($this->once())->method('insert')->willReturn(true);
+        $this->userHandler->expects($this->never())->method('insert');
+        $this->userHandler->expects($this->once())->method('insertAtLevel')->willReturn(true);
         $user = self::storedAccount(5, 1);
         $user->setVar('level', 2);
 
         [$saved, $warnings] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
 
-        $this->assertTrue($saved);
+        $this->assertSame(5, $saved);
         $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+    }
+
+    public function testInsertUserReadsTheStoredLevelThenForgetsThenSavesWhileThatLevelHolds(): void
+    {
+        $order = [];
+        $sql   = [];
+        $this->wireTokenStore($sql, static function () use (&$order): bool {
+            $order[] = 'forget';
+            return true;
+        });
+        $this->userHandler->method('getAll')->willReturnCallback(static function () use (&$order): array {
+            $order[] = 'read';
+            return [['level' => 0]];
+        });
+        $this->userHandler->expects($this->never())->method('insert');
+        $user = self::storedAccount(5, 0);
+        $user->setVar('level', 1);
+        $this->userHandler->expects($this->once())->method('insertAtLevel')->with($user, 0)
+            ->willReturnCallback(static function () use (&$order): bool {
+                $order[] = 'save at level 0';
+                return true;
+            });
+
+        $this->assertSame(5, $this->handler->insertUser($user, true));
+        // a level read after the forget could hide a deactivation that came in between
+        $this->assertSame(['read', 'forget', 'save at level 0'], $order);
+    }
+
+    public function testInsertUserRefusesALevelChangeWhenTheStoredLevelChangedMeanwhile(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn([['level' => 1]]);
+        $this->userHandler->method('insertAtLevel')->willReturn(false);
+        $user = self::storedAccount(5, 1);
+        $user->setVar('level', 2);
+
+        [$saved, $warnings] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
+
+        $this->assertFalse($saved);
+        $this->assertStringContainsString('Account 5 was not saved: its level was changed by someone else', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_CHANGED', 'Account 5 was not saved: its level was changed by someone else meanwhile');
+    }
+
+    public function testInsertUserReportsAFailedCheckedSaveAsAFailure(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn([['level' => 0]]);
+        $this->userHandler->method('insertAtLevel')->willReturn(null);
+        $user = self::storedAccount(5, 0);
+        $user->setVar('level', 1);
+
+        [$saved, $warnings] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
+
+        $this->assertFalse($saved);
+        // a failed write is not a level changed by someone else
+        $this->assertSame(['Account 5 was not saved: the change of level could not be written'], array_column($warnings, 1));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_NOT_SAVED', 'Account 5 was not saved: the change of level could not be written');
+    }
+
+    public function testInsertUserSavesAnAlreadySavedAccountAgainAsAPlainSave(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $user = self::storedAccount(5, 0);
+        $user->setVar('level', 1);
+        $user->setVar('actkey', '');
+        // saved once: the write marked it clean, while its level stays flagged as changed
+        $user->unsetDirty();
+        $this->userHandler->expects($this->never())->method('getAll');
+        $this->userHandler->expects($this->never())->method('insertAtLevel');
+        // the plain save writes nothing for a clean account, so a deactivation since is kept
+        $this->userHandler->expects($this->once())->method('insert')->with($user, false)->willReturn(5);
+
+        $this->assertSame(5, $this->handler->insertUser($user));
+        $this->assertSame([], $sql, 'no change of level is being saved, so nothing is forgotten');
+    }
+
+    public function testInsertUserChecksTheSaveWhenTheStoredLevelIsAlreadyTheNewOne(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        // a stale activation: loaded inactive, while the account was activated since
+        $this->userHandler->method('getAll')->willReturn([['level' => 1]]);
+        $this->userHandler->expects($this->never())->method('insert');
+        $user = self::storedAccount(5, 0);
+        $user->setVar('level', 1);
+        $user->setVar('actkey', '');
+        // its cleared key is written only while the account is still active, never over a
+        // deactivation's new key that came in between
+        $this->userHandler->expects($this->once())->method('insertAtLevel')->with($user, 1)->willReturn(true);
+
+        $this->assertSame(5, $this->handler->insertUser($user));
     }
 
     public function testInsertUserReportsButDoesNotFailWhenTheDevicesCannotBeForgotten(): void
@@ -829,8 +946,10 @@ class XoopsMemberHandlerTest extends TestCase
     {
         $sql = [];
         $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn([['level' => 0]]);
         $user = self::storedAccount(5, 0);
-        $this->userHandler->expects($this->once())->method('insert')->with($user, true)->willReturn(true);
+        $this->userHandler->expects($this->never())->method('insert');
+        $this->userHandler->expects($this->once())->method('insertAtLevel')->with($user, 0)->willReturn(true);
 
         $this->assertTrue($this->handler->activateUser($user));
         $this->assertSame(1, $user->getVar('level'));

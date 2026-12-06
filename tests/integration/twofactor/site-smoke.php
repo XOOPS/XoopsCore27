@@ -155,8 +155,44 @@ try {
     $site->request('/user.php', $closedCookies, ['xoops_login' => '1', 'uname' => 'smokeadmin', 'pass' => 'test-password-only']);
     $page = $site->request('/user.php?op=2fa', $closedCookies);
     siteCheck(preg_match('/name=.recovery./', $page['body']) === 1, 'Closed site blocked administrator challenge');
+    // A pending challenge can be abandoned on a closed site too, on both routes,
+    // through a confirmation that shows nothing of the closed site.
+    foreach (['/user.php', '/modules/profile/user.php'] as $logoutRoute) {
+        $abandon = [];
+        $site->request('/user.php', $abandon, ['xoops_login' => '1', 'uname' => 'smokeadmin', 'pass' => 'test-password-only']);
+        siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), 'Closed-site password step did not leave a pending challenge');
+        $page = $site->request($logoutRoute . '?op=logout', $abandon);
+        siteCheck($page['status'] === 200 && str_contains($page['body'], 'Are you sure you want to log out?'), "Closed site did not confirm the sign-out on $logoutRoute: " . substr(strip_tags($page['body']), 0, 300));
+        $forms = InstalledSite::parse($page['body'])->getElementsByTagName('form');
+        siteCheck($forms->length === 1 && $forms->item(0)->getAttribute('action') === $site->url . '/user.php' && strtolower($forms->item(0)->getAttribute('method')) === 'post', "Closed-site sign-out confirmation on $logoutRoute is not one form posting to user.php");
+        siteCheck(!str_contains($page['body'], '/modules/') && preg_match('/^Cache-Control:.*no-store/mi', $page['headers']) === 1, "Closed-site sign-out confirmation on $logoutRoute shows more than the confirmation, or may be cached");
+        $token = $site->token($page);
+        siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), "A GET on $logoutRoute abandoned the pending challenge");
+        $site->request($logoutRoute, $abandon, ['op' => 'logout']);
+        siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), "A POST with no token on $logoutRoute abandoned the pending challenge");
+        $site->request($logoutRoute . '?' . http_build_query($token), $abandon, ['op' => 'logout']);
+        siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), "A token in the query string on $logoutRoute abandoned the pending challenge");
+        $page = $site->request('/user.php', $abandon, $token + ['op' => 'logout']);
+        // redirect_header() answers with a redirect page, or with redirect_message_ajax on, a Location to the home page.
+        $sentHome = $page['status'] === 302 && $page['location'] === $site->url . '/';
+        if (!$sentHome && $page['status'] === 200 && str_contains($page['body'], 'You are now logged out')) {
+            foreach (InstalledSite::parse($page['body'])->getElementsByTagName('meta') as $meta) {
+                if (strtolower($meta->getAttribute('http-equiv')) === 'refresh' && preg_match('/;\s*url=(.+)$/i', $meta->getAttribute('content'), $refresh) === 1) {
+                    $sentHome = trim($refresh[1]) === $site->url . '/';
+                }
+            }
+        }
+        siteCheck($sentHome, "Confirmed sign-out from $logoutRoute did not send the visitor home: " . $page['status'] . ' ' . $page['location']);
+        $session = $site->session($abandon) ?? [];
+        siteCheck(!isset($session['xoops2faPending']) && !isset($session['xoopsUserId']), "Confirmed sign-out from $logoutRoute did not abandon the pending challenge on a closed site");
+        $page = $site->request('/user.php?op=2fa', $abandon);
+        siteCheck(preg_match('/name=.recovery./', $page['body']) !== 1, "The challenge is still served after sign-out from $logoutRoute");
+    }
+    $visitor = [];
+    $page = $site->request('/user.php?op=logout', $visitor);
+    siteCheck(str_contains($page['body'], 'name="xoops_login"') && !str_contains($page['body'], 'XOOPS_TOKEN'), 'A visitor with no session was not shown the plain closed-site page');
     $db->query("UPDATE `{$prefix}_config` SET conf_value='0' WHERE conf_name='closesite'");
-    echo "PASS: separate HTTP challenge, real session transport, closed-site challenge\n";
+    echo "PASS: separate HTTP challenge, real session transport, closed-site challenge and sign-out\n";
     $page = $site->request('/modules/system/admin.php?fct=users&op=users_2fa_reset&uid=1', $cookies);
     siteCheck(str_contains($page['body'], 'administrator password'), 'Users-admin reset did not render');
     // A new password holding a NUL byte is refused with a message and no account: password_hash() throws on one, and request() refuses a 5xx.

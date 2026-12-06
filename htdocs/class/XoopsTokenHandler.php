@@ -269,7 +269,7 @@ final class XoopsTokenHandler
      * @param array<int|string> $uids  User IDs
      * @param string            $scope Token scope
      *
-     * @return list<int> the users of the batches that failed, empty when every batch ran
+     * @return int[] the users of the batches that failed, empty when every batch ran
      */
     public function revokeByScopeForUids(array $uids, string $scope): array
     {

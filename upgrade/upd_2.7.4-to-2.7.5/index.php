@@ -608,9 +608,9 @@ HTACCESS;
      * refuse two tokens of one scope issued in the same second, and an index led by a
      * prefixed column, say (hash(8), scope, issued_at), does not serve the cleanup.
      *
-     * @param string       $table     fully prefixed table name
-     * @param string       $indexName index to inspect
-     * @param list<string> $columns   the expected columns, in index order
+     * @param string   $table     fully prefixed table name
+     * @param string   $indexName index to inspect
+     * @param string[] $columns   the expected columns, in index order
      * @return string one of the INDEX_* constants
      */
     private function indexState(string $table, string $indexName, array $columns): string

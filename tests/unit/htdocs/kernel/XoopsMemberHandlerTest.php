@@ -372,6 +372,12 @@ class XoopsMemberHandlerTest extends TestCase
         }
     }
 
+    /** A refused change of level leaves the form's message on the account. */
+    private static function assertRefusedWith(XoopsUser $user, string $constant, string $report): void
+    {
+        self::assertSame([defined($constant) ? constant($constant) : $report], $user->getErrors());
+    }
+
     public function testInsertUserForgetsTheRememberedDevicesBeforeTheLevelChangeIsSaved(): void
     {
         $sql   = [];
@@ -764,6 +770,7 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertSame('WHERE `uid` = 5', $read[0]->renderWhere());
         $this->assertSame([['level'], false, false], array_slice($read, 1));
         $this->assertStringContainsString('account 5', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_DEVICES', 'Account 5 was not activated: its remembered devices could not be forgotten');
     }
 
     /** @return array<string, array{\Closure(): void}> what the read of the stored level answers */
@@ -792,6 +799,7 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertFalse($saved);
         $this->assertSame([], $sql, 'a refused save forgets nothing');
         $this->assertStringContainsString('Account 5 was not saved', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_UNREADABLE', 'Account 5 was not saved: its stored level could not be read');
     }
 
     public function testInsertUserStillSavesAnActiveAccountWhoseDevicesCannotBeForgotten(): void
@@ -849,6 +857,7 @@ class XoopsMemberHandlerTest extends TestCase
 
         $this->assertFalse($saved);
         $this->assertStringContainsString('Account 5 was not saved: its level was changed by someone else', implode("\n", array_column($warnings, 1)));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_CHANGED', 'Account 5 was not saved: its level was changed by someone else meanwhile');
     }
 
     public function testInsertUserReportsAFailedCheckedSaveAsAFailure(): void
@@ -863,7 +872,9 @@ class XoopsMemberHandlerTest extends TestCase
         [$saved, $warnings] = self::recordingWarnings(fn () => $this->handler->insertUser($user));
 
         $this->assertFalse($saved);
-        $this->assertSame([], $warnings, 'a failed write is not a level changed by someone else');
+        // a failed write is not a level changed by someone else
+        $this->assertSame(['Account 5 was not saved: the change of level could not be written'], array_column($warnings, 1));
+        self::assertRefusedWith($user, '_XOBJ_ERR_LEVEL_NOT_SAVED', 'Account 5 was not saved: the change of level could not be written');
     }
 
     public function testInsertUserSavesAnAlreadySavedAccountAgainAsAPlainSave(): void

@@ -387,22 +387,39 @@ class XoopsMemberHandler
         }
         $stored = $this->storedLevel($uid);
         if (null === $stored) {
-            self::reportLevelChange('Account ' . $uid . ' was not saved: its stored level could not be read');
-            return false;
+            return self::refuseLevelChange($user, '_XOBJ_ERR_LEVEL_UNREADABLE', 'Account ' . $uid . ' was not saved: its stored level could not be read');
         }
         if ([] !== $this->forgetDevicesForLevelChange([$uid]) && 0 === $stored) {
-            self::reportLevelChange('Account ' . $uid . ' was not activated: its remembered devices could not be forgotten');
-            return false;
+            return self::refuseLevelChange($user, '_XOBJ_ERR_LEVEL_DEVICES', 'Account ' . $uid . ' was not activated: its remembered devices could not be forgotten');
         }
         // Also when the stored level is already the new one: the fields saved with
         // the level (an activation clears its key) must not overwrite those of a
         // change that came in between, such as a deactivation's new key.
         $saved = $this->userHandler->insertAtLevel($user, $stored);
-        if (false === $saved) {
-            self::reportLevelChange('Account ' . $uid . ' was not saved: its level was changed by someone else meanwhile');
+        if (true === $saved) {
+            return $uid;
         }
 
-        return true === $saved ? $uid : false;
+        return false === $saved
+            ? self::refuseLevelChange($user, '_XOBJ_ERR_LEVEL_CHANGED', 'Account ' . $uid . ' was not saved: its level was changed by someone else meanwhile')
+            : self::refuseLevelChange($user, '_XOBJ_ERR_LEVEL_NOT_SAVED', 'Account ' . $uid . ' was not saved: the change of level could not be written');
+    }
+
+    /**
+     * Refuse a change of level: tell the form through the account's errors, and report it.
+     *
+     * @param XoopsUser $user     the account not saved
+     * @param string    $constant the language constant of the error the form shows
+     * @param string    $report   the warning for the log, naming the account
+     * @return false
+     */
+    private static function refuseLevelChange(XoopsUser $user, string $constant, string $report): bool
+    {
+        // global.php is loaded on every page; the fallback serves code that runs without it
+        $user->setErrors(defined($constant) ? constant($constant) : $report);
+        self::reportLevelChange($report);
+
+        return false;
     }
 
     /**
@@ -771,7 +788,7 @@ class XoopsMemberHandler
      * @param XoopsUser $user Reference to the {@link XoopsUser} object
      * @param string $fieldName Name of the field to update
      * @param mixed $fieldValue Updated value for the field
-     * @return bool TRUE if success or unchanged, FALSE on failure
+     * @return int|bool the account's uid (as insertUser() answers) on success, FALSE on failure
      */
     public function updateUserByField(XoopsUser $user, $fieldName, $fieldValue)
     {

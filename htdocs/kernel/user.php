@@ -695,6 +695,9 @@ class XoopsUserHandler extends XoopsPersistableObjectHandler
      *
      * @return bool|null true when saved, false when the stored level changed meanwhile,
      *                   null when the save failed or the account does not qualify
+     *
+     * @throws \mysqli_sql_exception when mysqli reports errors as exceptions and the write fails;
+     *                               the account stays dirty
      */
     public function insertAtLevel(XoopsUser $user, int $storedLevel): ?bool
     {

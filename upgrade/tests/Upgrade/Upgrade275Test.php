@@ -216,7 +216,7 @@ final class Upgrade275Test extends TestCase
     {
         file_put_contents($this->file, self::LEGACY);
         $patch = new class (
-            $this->createMock(XoopsMySQLDatabase::class),
+            $this->schemaDb(),
             $this->createMock(UpgradeControl::class),
             $bytes,
         ) extends Upgrade_275 {
@@ -245,7 +245,7 @@ final class Upgrade275Test extends TestCase
     private function patch(): Upgrade_275
     {
         return new Upgrade_275(
-            $this->createMock(XoopsMySQLDatabase::class),
+            $this->schemaDb(),
             $this->createMock(UpgradeControl::class),
         );
     }
@@ -312,7 +312,7 @@ final class Upgrade275Test extends TestCase
             self::assertTrue(link($linkedTarget, $mandatoryLink));
             self::assertContains('bootstrapassets', $patch->isApplied()->tasks);
             $blocked = $this->getMockBuilder(Upgrade_275::class)
-                ->setConstructorArgs([$this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)])
+                ->setConstructorArgs([$this->schemaDb(), $this->createMock(UpgradeControl::class)])
                 ->onlyMethods(['removeLeftover'])
                 ->getMock();
             $blocked->method('removeLeftover')->willReturn(false);
@@ -326,7 +326,7 @@ final class Upgrade275Test extends TestCase
             self::assertTrue($patch->isApplied()->applied, 'Theme assets alone must never queue the patch.');
             self::assertTrue($patch->hasThemeAssets());
             $disappearing = $this->getMockBuilder(Upgrade_275::class)
-                ->setConstructorArgs([$this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)])
+                ->setConstructorArgs([$this->schemaDb(), $this->createMock(UpgradeControl::class)])
                 ->onlyMethods(['isStockThemeFile'])
                 ->getMock();
             $disappearing->method('isStockThemeFile')->willReturnCallback(static function (string $file) use ($themeCss): bool {
@@ -370,7 +370,7 @@ final class Upgrade275Test extends TestCase
             self::assertSame($custom, file_get_contents(XOOPS_ROOT_PATH . '/' . $themeCss));
 
             $unreadable = $this->getMockBuilder(Upgrade_275::class)
-                ->setConstructorArgs([$this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)])
+                ->setConstructorArgs([$this->schemaDb(), $this->createMock(UpgradeControl::class)])
                 ->onlyMethods(['isStockThemeFile'])
                 ->getMock();
             $unreadable->method('isStockThemeFile')->willReturn(null);
@@ -407,7 +407,7 @@ final class Upgrade275Test extends TestCase
         self::assertFileDoesNotExist($path);
         try {
             copy(dirname(__DIR__) . '/fixtures/bootstrap-reboot-5.3.8.min.css', $path);
-            $patch = new class ($this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
+            $patch = new class ($this->schemaDb(), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
                 public string $live = '';
 
                 protected function isStockThemeFile(string $file, array $hashes): ?bool
@@ -446,7 +446,7 @@ final class Upgrade275Test extends TestCase
         $existingArchives = glob(XOOPS_VAR_PATH . '/theme-assets-275-*');
         [$path, $dirs] = $this->stageStockThemeFile($relative);
         try {
-            $patch = new class ($this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
+            $patch = new class ($this->schemaDb(), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
                 private bool $edited = false;
 
                 protected function isStockThemeFile(string $file, array $hashes): ?bool
@@ -479,7 +479,7 @@ final class Upgrade275Test extends TestCase
         [$path, $dirs] = $this->stageStockThemeFile($relative);
         $stock = (string) file_get_contents($path);
         try {
-            $patch = new class ($this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
+            $patch = new class ($this->schemaDb(), $this->createMock(UpgradeControl::class)) extends Upgrade_275 {
                 private bool $redeployed = false;
 
                 protected function isStockThemeFile(string $file, array $hashes): ?bool
@@ -525,7 +525,7 @@ final class Upgrade275Test extends TestCase
         $existingProbes = glob(dirname($path) . '/.xoops-archive-*');
         try {
             $patch = $this->getMockBuilder(Upgrade_275::class)
-                ->setConstructorArgs([$this->createMock(XoopsMySQLDatabase::class), $this->createMock(UpgradeControl::class)])
+                ->setConstructorArgs([$this->schemaDb(), $this->createMock(UpgradeControl::class)])
                 ->onlyMethods(['removeLeftover'])
                 ->getMock();
             $patch->method('removeLeftover')->willReturn(false);
@@ -612,5 +612,211 @@ final class Upgrade275Test extends TestCase
         if (is_file($this->file) || is_link($this->file)) {
             unlink($this->file);
         }
+    }
+
+    // =========================================================================
+    // tokensscopeindex
+    // =========================================================================
+
+    /**
+     * A connection whose information_schema answers from $indexes and whose ALTERs change it.
+     *
+     * Without arguments, a tokens table that already carries the index, so the other
+     * tasks' tests see the patch as they did before this task existed.
+     *
+     * @param array<string, array{columns: string[], unique: bool, prefix?: array<string, string>}>|null $indexes    index name => shape
+     * @param list<string>                                                $statements every exec() lands here
+     * @param int                                                         $reads      how many information_schema reads are answered; 0: it refuses every one
+     * @param bool|string                                                 $ddl        false: every ALTER is refused; a string: those containing it are
+     * @param bool                                                        $throws     a refused statement throws, as in mysqli strict mode
+     */
+    private function schemaDb(?array &$indexes = null, ?array &$statements = null, int $reads = PHP_INT_MAX, bool|string $ddl = true, bool $throws = false): XoopsMySQLDatabase
+    {
+        $indexes ??= ['idx_scope_issued' => ['columns' => ['scope', 'issued_at'], 'unique' => false]];
+        $statements ??= [];
+        $result = new \stdClass();
+        $rows = [];
+        $db = $this->createMock(XoopsMySQLDatabase::class);
+        $db->method('prefix')->willReturnCallback(static fn ($table = ''): string => 'xoops_' . $table);
+        $db->method('escape')->willReturnCallback(static fn ($value): string => addslashes((string) $value));
+        $db->method('isResultSet')->willReturnCallback(static fn ($candidate): bool => $candidate === $result);
+        $db->method('query')->willReturnCallback(static function (string $sql) use (&$indexes, &$rows, &$reads, $result, $throws) {
+            $readable = $reads-- > 0;
+            if (!$readable && $throws) {
+                throw new \mysqli_sql_exception('SELECT command denied');
+            }
+            if (!$readable || !str_contains($sql, "TABLE_NAME = 'xoops_tokens'")
+                || 1 !== preg_match("/INDEX_NAME = '([^']+)'/", $sql, $name)
+            ) {
+                return false;
+            }
+            $shape = $indexes[$name[1]] ?? null;
+            // COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART of each part, in index order
+            $rows = null === $shape ? [] : array_map(
+                static fn (string $column): array => [$column, $shape['unique'] ? '0' : '1', 'BTREE', $shape['prefix'][$column] ?? null],
+                $shape['columns']
+            );
+            return $result;
+        });
+        $db->method('fetchRow')->willReturnCallback(static function () use (&$rows) {
+            return array_shift($rows) ?? false;
+        });
+        $db->method('exec')->willReturnCallback(static function (string $sql) use (&$indexes, &$statements, $ddl, $throws): bool {
+            $statements[] = $sql;
+            if (false === $ddl || (is_string($ddl) && str_contains($sql, $ddl))) {
+                if ($throws) {
+                    throw new \mysqli_sql_exception('ALTER command denied');
+                }
+                return false;
+            }
+            if (1 === preg_match('/^ALTER TABLE `xoops_tokens` DROP INDEX `([^`]+)`$/', $sql, $drop) && isset($indexes[$drop[1]])) {
+                unset($indexes[$drop[1]]);
+                return true;
+            }
+            if (1 === preg_match('/^ALTER TABLE `xoops_tokens` ADD INDEX `([^`]+)` \((.+)\)$/', $sql, $add) && !isset($indexes[$add[1]])) {
+                $indexes[$add[1]] = ['columns' => array_map(static fn (string $c): string => trim($c, ' `'), explode(',', $add[2])), 'unique' => false];
+                return true;
+            }
+            return false;
+        });
+
+        return $db;
+    }
+
+    private function patchOn(XoopsMySQLDatabase $db): Upgrade_275
+    {
+        return new Upgrade_275($db, $this->createMock(UpgradeControl::class));
+    }
+
+    #[Test]
+    public function aTokensTableWithoutTheScopeIndexGetsItAndKeepsTheIssuedAtIndex(): void
+    {
+        $indexes = ['idx_issued_at' => ['columns' => ['issued_at'], 'unique' => false]];
+        $statements = [];
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements));
+
+        self::assertFalse($patch->check_tokensscopeindex());
+        self::assertTrue($patch->apply_tokensscopeindex());
+
+        self::assertSame(['ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)'], $statements);
+        self::assertTrue($patch->check_tokensscopeindex());
+        // purgeExpired() reads every scope by age, so the single-column index stays
+        self::assertArrayHasKey('idx_issued_at', $indexes);
+
+        self::assertTrue($patch->apply_tokensscopeindex(), 'a second run');
+        self::assertCount(1, $statements, 'a second run changes nothing');
+    }
+
+    /**
+     * @return array<string, array{array{columns: string[], unique: bool, prefix?: array<string, string>}}>
+     */
+    public static function wrongShapes(): array
+    {
+        return [
+            'columns reversed' => [['columns' => ['issued_at', 'scope'], 'unique' => false]],
+            'scope alone'      => [['columns' => ['scope'], 'unique' => false]],
+            // would refuse two tokens of one scope issued in the same second
+            'unique'           => [['columns' => ['scope', 'issued_at'], 'unique' => true]],
+            // the right columns follow a prefixed one, which the cleanup cannot match
+            'led by a prefix'  => [['columns' => ['hash', 'scope', 'issued_at'], 'unique' => false, 'prefix' => ['hash' => '8']]],
+        ];
+    }
+
+    /**
+     * @param array{columns: string[], unique: bool, prefix?: array<string, string>} $shape
+     */
+    #[Test]
+    #[DataProvider('wrongShapes')]
+    public function anIndexOfThatNameInAnotherShapeIsRebuilt(array $shape): void
+    {
+        $indexes = ['idx_scope_issued' => $shape];
+        $statements = [];
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements));
+
+        self::assertFalse($patch->check_tokensscopeindex());
+        self::assertTrue($patch->apply_tokensscopeindex());
+        self::assertSame([
+            'ALTER TABLE `xoops_tokens` DROP INDEX `idx_scope_issued`',
+            'ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)',
+        ], $statements);
+        self::assertTrue($patch->check_tokensscopeindex());
+    }
+
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function refusals(): array
+    {
+        return ['answered with false' => [false], 'thrown, as in mysqli strict mode' => [true]];
+    }
+
+    #[Test]
+    #[DataProvider('refusals')]
+    public function aSchemaThatCannotBeReadIsReportedWithoutBlindDdl(bool $throws): void
+    {
+        $indexes = [];
+        $statements = [];
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements, 0, true, $throws));
+
+        self::assertFalse($patch->check_tokensscopeindex());
+        self::assertFalse($patch->apply_tokensscopeindex());
+        self::assertSame([], $statements);
+        // the message names the index; only a readable schema lets the task finish
+        self::assertStringContainsString('ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)', $patch->message());
+    }
+
+    #[Test]
+    #[DataProvider('refusals')]
+    public function aFailedRebuildNamesBothStatementsAndAFailedAddOnlyTheAdd(bool $throws): void
+    {
+        // false: a connection without ALTER, every DDL statement fails; 'ADD INDEX': only the ADD does
+        $drop  = 'ALTER TABLE `xoops_tokens` DROP INDEX `idx_scope_issued`';
+        $add   = 'ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)';
+        $wrong = ['idx_scope_issued' => ['columns' => ['issued_at', 'scope'], 'unique' => false]];
+        foreach ([
+            'wrong shape'               => [$wrong, false, [$drop, $add], true],
+            'wrong shape, DROP ran'     => [$wrong, 'ADD INDEX', [$drop, $add], false],
+            'missing'                   => [[], false, [$add], false],
+        ] as $case => [$indexes, $ddl, $tried, $dropLeft]) {
+            $statements = [];
+            $patch = $this->patchOn($this->schemaDb($indexes, $statements, PHP_INT_MAX, $ddl, $throws));
+
+            self::assertFalse($patch->apply_tokensscopeindex(), $case);
+            self::assertSame($tried, $statements, $case);
+            // what is left to do, read from the table after the DDL
+            self::assertSame($dropLeft, str_contains($patch->message(), 'DROP INDEX'), $case);
+            self::assertStringContainsString('ADD INDEX `idx_scope_issued` (`scope`, `issued_at`);', $patch->message(), $case);
+        }
+    }
+
+    #[Test]
+    #[DataProvider('refusals')]
+    public function aSchemaUnreadableAfterAFailedRebuildIsReportedAsUnreadable(bool $throws): void
+    {
+        // the first read finds the wrong shape; the read after the failed DDL is refused
+        $indexes = ['idx_scope_issued' => ['columns' => ['issued_at', 'scope'], 'unique' => false]];
+        $statements = [];
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements, 1, false, $throws));
+
+        self::assertFalse($patch->apply_tokensscopeindex());
+        self::assertSame([
+            'ALTER TABLE `xoops_tokens` DROP INDEX `idx_scope_issued`',
+            'ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)',
+        ], $statements);
+        // reported as unreadable; whether either statement ran is unknown, so no DROP is
+        // suggested, which could remove a correct index
+        self::assertStringContainsString('Could not read the indexes', $patch->message());
+        self::assertStringContainsString('ADD INDEX `idx_scope_issued` (`scope`, `issued_at`);', $patch->message());
+        self::assertStringNotContainsString('DROP INDEX', $patch->message());
+    }
+
+    #[Test]
+    public function aFreshInstallCreatesTheSameIndex(): void
+    {
+        $sql = (string) file_get_contents(dirname(__DIR__, 3) . '/htdocs/install/sql/mysql.structure.sql');
+        self::assertSame(1, preg_match('/CREATE TABLE tokens \((.*?)\) ENGINE=InnoDB;/s', $sql, $table));
+
+        self::assertMatchesRegularExpression('/^\s*KEY idx_scope_issued \(scope, issued_at\),?$/m', $table[1]);
+        self::assertMatchesRegularExpression('/^\s*KEY idx_issued_at \(issued_at\),?$/m', $table[1]);
     }
 }

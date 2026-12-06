@@ -390,7 +390,7 @@ class XoopsMemberHandlerTest extends TestCase
         // a reactivated account never becomes eligible while its old devices are still live
         $this->assertSame(['saved with 1 token statements'], $order);
         $this->assertCount(1, $sql);
-        $this->assertMatchesRegularExpression("/^UPDATE `xoops_tokens` SET `used_at` = \\d+ WHERE `uid` = 42 AND `scope` = 'rememberme' AND `used_at` = 0$/", $sql[0]);
+        $this->assertMatchesRegularExpression("/^UPDATE `xoops_tokens` SET `used_at` = \\d+ WHERE `scope` = 'rememberme' AND `used_at` = 0 AND `uid` IN \\(42\\)$/", $sql[0]);
     }
 
     /** @return array<string, array{\Closure(): XoopsUser}> */
@@ -462,9 +462,9 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertInstanceOf(\CriteriaCompo::class, $listed[0]);
         $this->assertSame('WHERE (`level` <> 0 AND `uid` > 5)', $listed[0]->renderWhere());
         $this->assertSame([['uid', 'level'], false, true], array_slice($listed, 1));
-        $this->assertSame(['updated with 2 token statements'], $order);
-        $this->assertStringContainsString('`uid` = 7 AND', $sql[0]);
-        $this->assertStringContainsString('`uid` = 9 AND', $sql[1]);
+        // one statement per batch of accounts, and a deactivation is still the caller's one update
+        $this->assertSame(['updated with 1 token statements'], $order);
+        $this->assertStringEndsWith('`uid` IN (7, 9)', $sql[0]);
     }
 
     public function testUpdateUsersByFieldOfAnotherFieldForgetsNothing(): void
@@ -508,18 +508,55 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertNotSame([], $warnings);
     }
 
+    /**
+     * A listing as getAll() returns it, keyed by uid.
+     *
+     * @param array<int, int> $levels uid => stored level
+     * @return array<int, array{uid: int, level: int}>
+     */
+    private static function listing(array $levels): array
+    {
+        $rows = [];
+        foreach ($levels as $uid => $level) {
+            $rows[$uid] = ['uid' => $uid, 'level' => $level];
+        }
+
+        return $rows;
+    }
+
     public function testUpdateUsersByFieldRefusesToActivateAnInactiveAccountWhoseDevicesCannotBeForgotten(): void
     {
         $sql = [];
-        $this->wireTokenStore($sql, static fn (string $statement): bool => !str_contains($statement, '`uid` = 9 AND'));
-        $this->userHandler->method('getAll')->willReturn([7 => ['uid' => 7, 'level' => 1], 9 => ['uid' => 9, 'level' => 0]]);
+        // the second batch (accounts 501 and up) fails; account 501 is the inactive one
+        $this->wireTokenStore($sql, static fn (string $statement): bool => !str_contains($statement, 'IN (501'));
+        $levels = array_fill(1, 501, 1);
+        $levels[501] = 0;
+        $this->userHandler->method('getAll')->willReturn(self::listing($levels));
         $this->userHandler->expects($this->never())->method('updateAll');
 
         [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 2));
 
         $this->assertFalse($updated);
-        $this->assertCount(2, $sql, 'every account is still tried');
-        $this->assertStringContainsString('account 9', implode("\n", array_column($warnings, 1)));
+        $this->assertCount(2, $sql, 'every batch is still tried');
+        $this->assertStringContainsString('account 501', implode("\n", array_column($warnings, 1)));
+    }
+
+    public function testUpdateUsersByFieldActivatesWhenOnlyActiveAccountsFailedToForget(): void
+    {
+        $sql = [];
+        // the first batch, all active, fails; the inactive account 501 is forgotten in the second
+        $this->wireTokenStore($sql, static fn (string $statement): bool => str_contains($statement, 'IN (501'));
+        $levels = array_fill(1, 501, 1);
+        $levels[501] = 0;
+        $this->userHandler->method('getAll')->willReturn(self::listing($levels));
+        $this->userHandler->expects($this->exactly(2))->method('updateAll')->willReturn(true);
+
+        [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 2));
+
+        $this->assertTrue($updated);
+        // one report for the failed batch, not one per account
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+        $this->assertStringContainsString('500 accounts', $warnings[0][1]);
     }
 
     public function testUpdateUsersByFieldStillChangesActiveAccountsWhoseDevicesCannotBeForgotten(): void
@@ -543,13 +580,109 @@ class XoopsMemberHandlerTest extends TestCase
         $listed = null;
         $this->userHandler->method('getAll')->willReturnCallback(static function (...$arguments) use (&$listed): array {
             $listed = $arguments[0];
-            return [];
+            return self::listing([3 => 0]);
         });
+        $written = null;
         // MySQL matches the column name whatever its case; the write uses the value the decision used
-        $this->userHandler->expects($this->once())->method('updateAll')->with('level', 1, null)->willReturn(true);
+        $this->userHandler->expects($this->once())->method('updateAll')
+            ->willReturnCallback(static function (...$arguments) use (&$written): bool {
+                $written = $arguments;
+                return true;
+            });
 
         $this->assertTrue($this->handler->updateUsersByField('LEVEL', '1'));
         $this->assertSame('WHERE (`level` <> 1)', $listed->renderWhere());
+        $this->assertSame(['level', 1], array_slice($written, 0, 2));
+        $this->assertSame('WHERE (`uid` IN (3) AND `level` = 0)', $written[2]->renderWhere());
+    }
+
+    public function testUpdateUsersByFieldActivatesOnlyAccountsStillAtTheLevelTheForgetSaw(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn(self::listing([7 => 1, 9 => 0, 11 => 1]));
+        $written = [];
+        $this->userHandler->expects($this->exactly(2))->method('updateAll')
+            ->willReturnCallback(static function (string $field, $value, $criteria) use (&$written, &$sql): bool {
+                $written[] = [$field, $value, $criteria->renderWhere(), count($sql)];
+                return true;
+            });
+        $criteria = new \Criteria('uid', 5, '>');
+
+        $this->assertTrue($this->handler->updateUsersByField('level', 2, $criteria));
+        // an account whose level changed after the listing (say, deactivated with its devices
+        // still live) no longer matches, so the activation cannot reach it; nor can one the
+        // caller's criterion no longer selects
+        $this->assertSame([
+            ['level', 2, 'WHERE (`uid` IN (7,11) AND `level` = 1 AND `uid` > 5)', 1],
+            ['level', 2, 'WHERE (`uid` IN (9) AND `level` = 0 AND `uid` > 5)', 1],
+        ], $written);
+    }
+
+    public function testUpdateUsersByFieldActivatesFiveHundredAccountsPerUpdateAndReportsAFailedOne(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn(self::listing(array_fill(1, 1001, 0)));
+        $written = [];
+        $this->userHandler->expects($this->exactly(3))->method('updateAll')
+            ->willReturnCallback(static function (string $field, $value, $criteria) use (&$written): bool {
+                $written[] = $criteria->renderWhere();
+                if (2 === count($written)) {
+                    throw new \mysqli_sql_exception('Lock wait timeout exceeded');
+                }
+                return true;
+            });
+
+        // the batches after a failed one still run; the bulk change is reported as failed
+        [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 1));
+
+        $this->assertFalse($updated);
+        $this->assertSame([
+            'WHERE (`uid` IN (' . implode(',', range(1, 500)) . ') AND `level` = 0)',
+            'WHERE (`uid` IN (' . implode(',', range(501, 1000)) . ') AND `level` = 0)',
+            'WHERE (`uid` IN (1001) AND `level` = 0)',
+        ], $written);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+        $this->assertStringContainsString('500 of the accounts', $warnings[0][1]);
+    }
+
+    public function testUpdateUsersByFieldRefusesALevelChangeWithCriteriaThatAreNotACriteriaElement(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->expects($this->never())->method('getAll');
+        $this->userHandler->expects($this->never())->method('updateAll');
+
+        // ignored, the string would leave the change unbounded: every account would be reached
+        [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 1, 'uid = 7'));
+
+        $this->assertFalse($updated);
+        $this->assertSame([], $sql);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+    }
+
+    public function testUpdateUsersByFieldRefusesThoseCriteriaWithoutATokenHandlerToo(): void
+    {
+        $this->setProtectedProperty($this->handler, 'tokenHandler', null);
+        $this->userHandler->expects($this->never())->method('updateAll');
+
+        // refused with a warning, not passed on to updateAll() and its TypeError
+        [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 1, 'uid = 7'));
+
+        $this->assertFalse($updated);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+    }
+
+    public function testUpdateUsersByFieldActivatingNobodyWritesNothing(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $this->userHandler->method('getAll')->willReturn([]);
+        $this->userHandler->expects($this->never())->method('updateAll');
+
+        $this->assertTrue($this->handler->updateUsersByField('level', 1));
+        $this->assertSame([], $sql);
     }
 
     public function testUpdateUsersByFieldRefusesALevelThatIsNotAnInteger(): void
@@ -583,6 +716,31 @@ class XoopsMemberHandlerTest extends TestCase
         // updateAll() renders only the WHERE clause, so the listing must not page either
         $this->assertSame(0, $listed->getLimit());
         $this->assertSame(0, $listed->getStart());
+    }
+
+    public function testUpdateUsersByFieldActivatingListsAndWritesWhateverTheCallersLimit(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $listed = null;
+        $written = null;
+        $this->userHandler->method('getAll')->willReturnCallback(static function (...$arguments) use (&$listed): array {
+            $listed = $arguments[0];
+            return [7 => ['uid' => 7, 'level' => 0]];
+        });
+        $this->userHandler->method('updateAll')->willReturnCallback(static function ($field, $value, $criteria) use (&$written): bool {
+            $written = $criteria;
+            return true;
+        });
+        $criteria = new \Criteria('uid', 5, '>');
+        $criteria->setLimit(10);
+        $criteria->setStart(20);
+
+        $this->assertTrue($this->handler->updateUsersByField('level', 1, $criteria));
+        // neither the listing nor the guarded write pages: the caller's limit cannot leave accounts out
+        $this->assertSame([0, 0], [$listed->getLimit(), $listed->getStart()]);
+        $this->assertSame([0, 0], [$written->getLimit(), $written->getStart()]);
+        $this->assertSame('(`uid` IN (7) AND `level` = 0 AND `uid` > 5)', $written->render());
     }
 
     public function testInsertUserRefusesToActivateAnAccountWhoseDevicesCannotBeForgotten(): void
@@ -677,7 +835,7 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertTrue($this->handler->activateUser($user));
         $this->assertSame(1, $user->getVar('level'));
         $this->assertCount(1, $sql);
-        $this->assertStringContainsString("`uid` = 5 AND `scope` = 'rememberme'", $sql[0]);
+        $this->assertStringEndsWith("`scope` = 'rememberme' AND `used_at` = 0 AND `uid` IN (5)", $sql[0]);
     }
 
     public function testActivateUserLeavesARefusedAccountInactiveSoARetryTriesAgain(): void

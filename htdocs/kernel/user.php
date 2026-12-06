@@ -677,6 +677,70 @@ class XoopsUserHandler extends XoopsPersistableObjectHandler
         return 1 === (int) $db->getAffectedRows();
     }
 
+    /**
+     * Save a stored account's changes only while its level is still the level the caller read.
+     *
+     * A change of level must not overwrite a level that someone else changed after the
+     * caller read it (XoopsMemberHandler::insertUser() forgets the account's remembered
+     * devices in between), nor the fields that change wrote with it: the changed fields
+     * and the check go in one statement, and its match count says whether it saved. A
+     * row that matched and already held every value written counts as saved; where the
+     * server reports no match count, only a changed row does, and such a save is refused.
+     *
+     * The account stays dirty unless it was saved, so a retry with the same object, by
+     * this or any other save, still writes its changes.
+     *
+     * @param XoopsUser $user        a stored account whose level was changed
+     * @param int       $storedLevel the level the caller read
+     *
+     * @return bool|null true when saved, false when the stored level changed meanwhile,
+     *                   null when the save failed or the account does not qualify
+     */
+    public function insertAtLevel(XoopsUser $user, int $storedLevel): ?bool
+    {
+        $uid = (int) $user->getVar('uid');
+        // A clean account was saved already: its level stays flagged as changed,
+        // and writing it again would undo whatever changed the level since.
+        if ($user->isNew() || !$user->isDirty() || $uid < 1 || empty($user->vars['level']['changed'])) {
+            return null;
+        }
+        /** @var XoopsModelWrite $writer */
+        $writer = $this->loadHandler('write');
+        $saved  = null;
+        try {
+            // cleanVars() marks the account clean; the finally below undoes that unless saved.
+            if (!$writer->cleanVars($user) || !isset($user->cleanVars['level'])) {
+                return null;
+            }
+            $sets = [];
+            foreach ($user->cleanVars as $column => $value) {
+                $sets[] = '`' . $column . '` = ' . $value;
+            }
+            /** @var XoopsMySQLDatabase $db */
+            $db  = $this->db;
+            $sql = sprintf(
+                'UPDATE %s SET %s WHERE uid = %d AND level = %d',
+                $this->table,
+                implode(', ', $sets),
+                $uid,
+                $storedLevel
+            );
+            if (!$db->exec($sql)) {
+                return null;
+            }
+            // Read from the statement itself: a later read of the level could see it
+            // back at $storedLevel after a miss (activated and deactivated meanwhile).
+            $matched = $db->getMatchedRows();
+            $saved   = (null !== $matched ? $matched : (int) $db->getAffectedRows()) > 0;
+
+            return $saved;
+        } finally {
+            if (true !== $saved) {
+                $user->setDirty();
+            }
+        }
+    }
+
     /**#@+
      * @deprecated
      * @param bool $uname

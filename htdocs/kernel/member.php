@@ -351,7 +351,7 @@ class XoopsMemberHandler
      * Insert a user into the database
      * @param XoopsUser $user Reference to the user to insert
      * @param bool $force Force insertion even if user already exists
-     * @return bool TRUE on success, FALSE on failure
+     * @return int|bool the account's uid (as the user handler answers) on success, FALSE on failure
      */
     public function insertUser(XoopsUser $user, $force = false)
     {
@@ -367,17 +367,42 @@ class XoopsMemberHandler
         // the devices then. A password sign-in already past its level check
         // when the forget runs can still store a device after it, for the same
         // reason harmless.
-        if (!$user->isNew() && !empty($user->vars['level']['changed'])) {
-            $uid = (int) $user->getVar('uid');
-            if ([] !== $this->forgetDevicesForLevelChange([$uid])
-                && 0 != $user->getVar('level') && $this->isStoredInactive($uid)
-            ) {
-                self::reportLevelChange('Account ' . $uid . ' was not activated: its remembered devices could not be forgotten');
-                return false;
-            }
+        // A change to a level other than 0 is then saved only while the account
+        // is still at the level read before the forget, in one statement
+        // (XoopsUserHandler::insertAtLevel()), so an account deactivated by
+        // someone else after its devices were forgotten (its devices perhaps
+        // still live) is not activated again; the save is refused instead, as
+        // updateUsersByField() does for many accounts. A deactivation is saved
+        // as it is, and protects whatever it reaches. An account already saved
+        // (clean, its level still flagged as changed) goes to the plain save,
+        // which writes nothing, as before.
+        if ($user->isNew() || !$user->isDirty() || empty($user->vars['level']['changed'])) {
+            return $this->userHandler->insert($user, $force);
+        }
+        $uid   = (int) $user->getVar('uid');
+        $level = (int) $user->getVar('level');
+        if (null === $this->tokenHandler || 0 === $level) {
+            $this->forgetDevicesForLevelChange([$uid]);
+            return $this->userHandler->insert($user, $force);
+        }
+        $stored = $this->storedLevel($uid);
+        if (null === $stored) {
+            self::reportLevelChange('Account ' . $uid . ' was not saved: its stored level could not be read');
+            return false;
+        }
+        if ([] !== $this->forgetDevicesForLevelChange([$uid]) && 0 === $stored) {
+            self::reportLevelChange('Account ' . $uid . ' was not activated: its remembered devices could not be forgotten');
+            return false;
+        }
+        // Also when the stored level is already the new one: the fields saved with
+        // the level (an activation clears its key) must not overwrite those of a
+        // change that came in between, such as a deactivation's new key.
+        $saved = $this->userHandler->insertAtLevel($user, $stored);
+        if (false === $saved) {
+            self::reportLevelChange('Account ' . $uid . ' was not saved: its level was changed by someone else meanwhile');
         }
 
-        return $this->userHandler->insert($user, $force);
+        return true === $saved ? $uid : false;
     }
 
     /**
@@ -407,23 +432,22 @@ class XoopsMemberHandler
     }
 
     /**
-     * Whether the stored account is inactive, as the database holds it now.
+     * The account's level as the database holds it now.
      *
-     * Read past the getUser() cache, which may hold the very object being
-     * saved. An account that cannot be read counts as inactive.
+     * Read past the getUser() cache, which may hold the very object being saved.
      *
      * @param int $uid the account
-     * @return bool
+     * @return int|null null when the account cannot be read or is gone
      */
-    private function isStoredInactive(int $uid): bool
+    private function storedLevel(int $uid): ?int
     {
         try {
             $rows = $this->userHandler->getAll(new Criteria('uid', $uid), ['level'], false, false);
         } catch (\Throwable $e) {
-            return true;
+            return null;
         }
 
-        return !isset($rows[0]['level']) || 0 == $rows[0]['level'];
+        return isset($rows[0]['level']) ? (int) $rows[0]['level'] : null;
     }
 
     /**

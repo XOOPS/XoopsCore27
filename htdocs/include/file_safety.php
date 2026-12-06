@@ -615,6 +615,8 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
      * An absolute target is a form only on this site's origin, and a path is
      * compared as the web server decodes it. The query is read as PHP reads
      * it into $_GET; a form whose op or xoops_redirect is an array is kept.
+     * The one difference: a target past max_input_vars pairs, which PHP
+     * drops, is read all the same, so padding cannot keep a chain alive.
      * Each inner target is cleaned as Xmf\Request::getUrl() cleans the outer
      * one, again until cleaning changes nothing, so the result is exactly what
      * a request carrying it reads back: a redirect to the form with the result
@@ -658,17 +660,27 @@ if (!function_exists('xoops_unwrapLoginRedirect')) {
             return $base . '[]';
         };
         // The op and target a query holds, read pair by pair as PHP reads it
-        // into $_GET (the last value wins, an array included) rather than with
-        // parse_str(), which drops the pairs past max_input_vars. An op or a
+        // into $_GET (the last value wins, an array included). An op or a
         // target that ends up an array gives op '', which is not the form.
+        // PHP stops after max_input_vars pairs (an empty pair is not counted),
+        // so an op past them is never read. The target past them is read all
+        // the same, so that padding cannot keep a chain from collapsing, which
+        // is why this does not use parse_str().
         $readQuery = static function (string $query) use ($phpName): array {
+            // read as PHP reads the setting: "1K" is 1024, not 1
+            $limit = ini_parse_quantity((string) ini_get('max_input_vars'));
+            $count = 0;
             // null marks a parameter that ended up an array
             $read = ['op' => 'main', 'xoops_redirect' => ''];
             foreach (explode('&', $query) as $pair) {
+                if ('' === $pair) {
+                    continue;
+                }
+                ++$count;
                 [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
                 $name  = $phpName(urldecode($name));
                 $field = str_ends_with($name, '[]') ? substr($name, 0, -2) : $name;
-                if (array_key_exists($field, $read)) {
+                if (array_key_exists($field, $read) && ('op' !== $field || $count <= $limit)) {
                     $read[$field] = ($field === $name) ? urldecode($value) : null;
                 }
             }

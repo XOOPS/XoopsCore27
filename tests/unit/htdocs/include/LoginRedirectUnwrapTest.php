@@ -134,8 +134,25 @@ final class LoginRedirectUnwrapTest extends TestCase
     public function aPaddedQueryIsUnwrappedWithoutAWarning(): void
     {
         // More pairs than max_input_vars allows: parse_str() would warn and drop the target.
-        $padding = implode('&', array_map(static fn (int $i): string => "p$i=1", range(1, (int) ini_get('max_input_vars') + 10)));
+        $padding = implode('&', array_map(static fn (int $i): string => "p$i=1", range(1, ini_parse_quantity((string) ini_get('max_input_vars')) + 10)));
         self::assertSame('/index.php', xoops_unwrapLoginRedirect('/user.php?' . $padding . '&xoops_redirect=%2Findex.php', 'http://localhost'));
+    }
+
+    #[Test]
+    public function anOpPastMaxInputVarsIsNotTheOpPhpReads(): void
+    {
+        // PHP stops filling $_GET after max_input_vars pairs; an empty pair is not one of them.
+        $limit = ini_parse_quantity((string) ini_get('max_input_vars'));
+        if ($limit < 2) {
+            self::markTestSkipped('needs a max_input_vars limit of at least two pairs');
+        }
+        $padding = str_repeat('p&&', $limit);
+        // The op=main past the padding is dropped, so the target is the 2FA page, not the form.
+        $page = '/user.php?xoops.redirect=%2Findex.php&op=2fa_manage&' . $padding . 'op=main';
+        self::assertSame($page, xoops_unwrapLoginRedirect('/user.php?op=main&xoops_redirect=' . rawurlencode($page), 'http://localhost'));
+        // The op=2fa_manage past the padding is dropped, so the target is the form.
+        $form = '/user.php?xoops_redirect=%2Findex.php&' . $padding . 'op=2fa_manage';
+        self::assertSame('/index.php', xoops_unwrapLoginRedirect($form, 'http://localhost'));
     }
 
     /** @return array<string, array{string, string}> source file, its own form URL */

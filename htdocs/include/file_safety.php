@@ -13,6 +13,7 @@
  *  - xoops_isLocalUrl()        — strict same-origin check (scheme/host/port) for redirects
  *  - xoops_validateLocalRedirect() — full same-site redirect policy (origin + base path)
  *  - xoops_postLoginRedirectUrl()  — the absolute URL to send a user to after login
+ *  - xoops_unwrapLoginRedirect()   — a sign-in target without the sign-in forms that wrap it
  *  - xoops_rebuildQueryString() — parse-and-re-emit a query string for safe reflection
  *  - xoops_groupCacheKey()     — unguessable cache-id segment for a group set
  *
@@ -592,6 +593,144 @@ if (!function_exists('xoops_postLoginRedirectUrl')) {
 
         return strtolower((string) ($base['scheme'] ?? 'http')) . '://' . (string) ($base['host'] ?? '')
             . (isset($base['port']) ? ':' . (int) $base['port'] : '') . $target;
+    }
+}
+
+if (!function_exists('xoops_unwrapLoginRedirect')) {
+    /**
+     * The page a sign-in returns to, with every sign-in form that wraps it removed.
+     *
+     * A link to the sign-in form that carries the current page as
+     * xoops_redirect wraps the form's own address when it is shown on the
+     * form, one layer per visit:
+     * user.php?xoops_redirect=/modules/profile/user.php?xoops_redirect=/... .
+     * That gives a crawler an endless supply of distinct addresses, each one a
+     * full page build. A target that is the sign-in form (user.php or
+     * modules/profile/user.php at the site root, its op absent or 'main') and
+     * carries a non-empty xoops_redirect of its own is replaced by that
+     * target, until what is left is not such a form. A form without a target
+     * of its own is kept: it is where the visitor was, as when an empty
+     * sign-in is sent back to user.php?xoops_redirect=%2Fuser.php.
+     *
+     * An absolute target is a form only on this site's origin, and a path is
+     * compared as the web server decodes it. The query is read as PHP reads
+     * it into $_GET; a form whose op or xoops_redirect is an array is kept.
+     * The one difference: when PHP reads no target within max_input_vars
+     * pairs, a target past them, which PHP drops, is read all the same, so
+     * padding cannot keep a chain alive.
+     * Each inner target is cleaned as Xmf\Request::getUrl() cleans the outer
+     * one, again until cleaning changes nothing, so the result is exactly what
+     * a request carrying it reads back: a redirect to the form with the result
+     * never needs a second one. Each pass reads the inner target out of the
+     * outer one's query and cleaning only shortens it, so the value gets
+     * shorter on every pass and the loop ends. The
+     * result is not validated: the caller still applies
+     * xoops_validateLocalRedirect() or xoops_postLoginRedirectUrl().
+     *
+     * @param string      $redirect xoops_redirect value as Xmf\Request::getUrl() returns it
+     * @param string|null $baseUrl  authoritative base URL; defaults to XOOPS_URL
+     * @return string the target without the forms that wrapped it
+     */
+    function xoops_unwrapLoginRedirect(string $redirect, ?string $baseUrl = null): string
+    {
+        $baseUrl  = (string) ($baseUrl ?? (defined('XOOPS_URL') ? XOOPS_URL : ''));
+        $basePath = rtrim((string) parse_url($baseUrl, PHP_URL_PATH), '/');
+        // A root-relative target given without the base path of a subdirectory
+        // install counts too, as xoops_postLoginRedirectUrl() reads it so.
+        $forms = array_unique([
+            $basePath . '/user.php',
+            $basePath . '/modules/profile/user.php',
+            '/user.php',
+            '/modules/profile/user.php',
+        ]);
+        // The name PHP files a decoded parameter name under in $_GET: cut at
+        // its first NUL, leading spaces dropped, a dot or space before the
+        // first '[' read as '_', and a '[' without a later ']' read as '_' too.
+        // A '[' with a later ']' makes an array entry, named here with '[]'.
+        $phpName = static function (string $name): string {
+            $name = ltrim(explode("\0", $name, 2)[0], ' ');
+            $open = strcspn($name, '[');
+            $base = strtr(substr($name, 0, $open), ' .', '__');
+            if ($open === strlen($name)) {
+                return $base;
+            }
+            if (false === strpos($name, ']', $open)) {
+                return $base . '_' . substr($name, $open + 1);
+            }
+
+            return $base . '[]';
+        };
+        // The op and target a query holds, read pair by pair as PHP reads it
+        // into $_GET (the last value wins, an array included). An op or a
+        // target that ends up an array gives op '', which is not the form.
+        // PHP stops after max_input_vars pairs (an empty pair is not counted),
+        // so nothing past them is read. The one exception is a target past
+        // them when PHP reads none within them: it is read all the same, so
+        // that padding cannot keep a chain from collapsing, which is why this
+        // does not use parse_str().
+        $readQuery = static function (string $query) use ($phpName): array {
+            // read as PHP reads the setting: "1K" is 1024, not 1
+            $limit = /** @scrutinizer ignore-call */ ini_parse_quantity((string) ini_get('max_input_vars'));
+            $count = 0;
+            // null marks a parameter that ended up an array
+            $read   = ['op' => 'main', 'xoops_redirect' => ''];
+            $within = false; // PHP reads a target within the limit
+            $beyond = null;  // the last target past the limit, wrapped
+            foreach (explode('&', $query) as $pair) {
+                if ('' === $pair) {
+                    continue;
+                }
+                ++$count;
+                [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
+                $name  = $phpName(urldecode($name));
+                $field = str_ends_with($name, '[]') ? substr($name, 0, -2) : $name;
+                if (!array_key_exists($field, $read)) {
+                    continue;
+                }
+                $value = ($field === $name) ? urldecode($value) : null;
+                if ($count <= $limit) {
+                    $read[$field] = $value;
+                    $within       = $within || 'xoops_redirect' === $field;
+                } elseif ('xoops_redirect' === $field) {
+                    $beyond = [$value];
+                }
+            }
+            if (!$within && null !== $beyond) {
+                $read['xoops_redirect'] = $beyond[0];
+            }
+
+            return in_array(null, $read, true) ? ['', ''] : [$read['op'], $read['xoops_redirect']];
+        };
+
+        do {
+            $plain = xoops_normalizeUrlSeparators(html_entity_decode($redirect, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $parts = parse_url($plain);
+            // The web server decodes the path before it picks the script.
+            if (!is_array($parts) || !in_array(rawurldecode($parts['path'] ?? ''), $forms, true)
+                || ((isset($parts['scheme']) || isset($parts['host'])) && '' === xoops_validateLocalRedirect($plain, $baseUrl))
+            ) {
+                break;
+            }
+            [$op, $inner] = $readQuery($parts['query'] ?? '');
+            // Requested as it stands, an escaped separator is part of a name,
+            // so the op PHP would read there must be the form's too.
+            [$rawOp] = $readQuery((string) parse_url($redirect, PHP_URL_QUERY));
+            if ('main' !== $rawOp) {
+                break;
+            }
+            // Clean as Xmf\Request::getUrl() does, until a read-back changes
+            // nothing; each change shortens the value, so this ends.
+            do {
+                $previous = $inner;
+                $inner    = (string) \Xmf\FilterInput::clean($inner, 'WEBURL');
+            } while (strlen($inner) < strlen($previous));
+            if ('main' !== $op || '' === $inner || $inner !== $previous) {
+                break;
+            }
+            $redirect = $inner;
+        } while (true);
+
+        return $redirect;
     }
 }
 

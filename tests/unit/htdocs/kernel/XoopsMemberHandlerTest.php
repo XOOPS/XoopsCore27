@@ -662,6 +662,18 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
     }
 
+    public function testUpdateUsersByFieldRefusesThoseCriteriaWithoutATokenHandlerToo(): void
+    {
+        $this->setProtectedProperty($this->handler, 'tokenHandler', null);
+        $this->userHandler->expects($this->never())->method('updateAll');
+
+        // refused with a warning, not passed on to updateAll() and its TypeError
+        [$updated, $warnings] = self::recordingWarnings(fn () => $this->handler->updateUsersByField('level', 1, 'uid = 7'));
+
+        $this->assertFalse($updated);
+        $this->assertSame([E_USER_WARNING], array_column($warnings, 0));
+    }
+
     public function testUpdateUsersByFieldActivatingNobodyWritesNothing(): void
     {
         $sql = [];
@@ -704,6 +716,31 @@ class XoopsMemberHandlerTest extends TestCase
         // updateAll() renders only the WHERE clause, so the listing must not page either
         $this->assertSame(0, $listed->getLimit());
         $this->assertSame(0, $listed->getStart());
+    }
+
+    public function testUpdateUsersByFieldActivatingListsAndWritesWhateverTheCallersLimit(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql);
+        $listed = null;
+        $written = null;
+        $this->userHandler->method('getAll')->willReturnCallback(static function (...$arguments) use (&$listed): array {
+            $listed = $arguments[0];
+            return [7 => ['uid' => 7, 'level' => 0]];
+        });
+        $this->userHandler->method('updateAll')->willReturnCallback(static function ($field, $value, $criteria) use (&$written): bool {
+            $written = $criteria;
+            return true;
+        });
+        $criteria = new \Criteria('uid', 5, '>');
+        $criteria->setLimit(10);
+        $criteria->setStart(20);
+
+        $this->assertTrue($this->handler->updateUsersByField('level', 1, $criteria));
+        // neither the listing nor the guarded write pages: the caller's limit cannot leave accounts out
+        $this->assertSame([0, 0], [$listed->getLimit(), $listed->getStart()]);
+        $this->assertSame([0, 0], [$written->getLimit(), $written->getStart()]);
+        $this->assertSame('(`uid` IN (7) AND `level` = 0 AND `uid` > 5)', $written->render());
     }
 
     public function testInsertUserRefusesToActivateAnAccountWhoseDevicesCannotBeForgotten(): void

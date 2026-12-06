@@ -626,11 +626,11 @@ final class Upgrade275Test extends TestCase
      *
      * @param array<string, array{columns: string[], unique: bool, prefix?: array<string, string>}>|null $indexes    index name => shape
      * @param list<string>                                                $statements every exec() lands here
-     * @param bool                                                        $readable   false: information_schema refuses
-     * @param bool                                                        $ddl        false: every ALTER is refused
+     * @param int                                                         $reads      how many information_schema reads are answered; 0: it refuses every one
+     * @param bool|string                                                 $ddl        false: every ALTER is refused; a string: those containing it are
      * @param bool                                                        $throws     a refused statement throws, as in mysqli strict mode
      */
-    private function schemaDb(?array &$indexes = null, ?array &$statements = null, bool $readable = true, bool $ddl = true, bool $throws = false): XoopsMySQLDatabase
+    private function schemaDb(?array &$indexes = null, ?array &$statements = null, int $reads = PHP_INT_MAX, bool|string $ddl = true, bool $throws = false): XoopsMySQLDatabase
     {
         $indexes ??= ['idx_scope_issued' => ['columns' => ['scope', 'issued_at'], 'unique' => false]];
         $statements ??= [];
@@ -640,7 +640,8 @@ final class Upgrade275Test extends TestCase
         $db->method('prefix')->willReturnCallback(static fn ($table = ''): string => 'xoops_' . $table);
         $db->method('escape')->willReturnCallback(static fn ($value): string => addslashes((string) $value));
         $db->method('isResultSet')->willReturnCallback(static fn ($candidate): bool => $candidate === $result);
-        $db->method('query')->willReturnCallback(static function (string $sql) use (&$indexes, &$rows, $readable, $result, $throws) {
+        $db->method('query')->willReturnCallback(static function (string $sql) use (&$indexes, &$rows, &$reads, $result, $throws) {
+            $readable = $reads-- > 0;
             if (!$readable && $throws) {
                 throw new \mysqli_sql_exception('SELECT command denied');
             }
@@ -650,15 +651,11 @@ final class Upgrade275Test extends TestCase
                 return false;
             }
             $shape = $indexes[$name[1]] ?? null;
-            if (str_contains($sql, 'COUNT(*)')) {
-                $rows = [[null === $shape ? 0 : count($shape['columns'])]];
-            } else {
-                // COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART of each part, in index order
-                $rows = null === $shape ? [] : array_map(
-                    static fn (string $column): array => [$column, $shape['unique'] ? '0' : '1', 'BTREE', $shape['prefix'][$column] ?? null],
-                    $shape['columns']
-                );
-            }
+            // COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART of each part, in index order
+            $rows = null === $shape ? [] : array_map(
+                static fn (string $column): array => [$column, $shape['unique'] ? '0' : '1', 'BTREE', $shape['prefix'][$column] ?? null],
+                $shape['columns']
+            );
             return $result;
         });
         $db->method('fetchRow')->willReturnCallback(static function () use (&$rows) {
@@ -666,7 +663,7 @@ final class Upgrade275Test extends TestCase
         });
         $db->method('exec')->willReturnCallback(static function (string $sql) use (&$indexes, &$statements, $ddl, $throws): bool {
             $statements[] = $sql;
-            if (!$ddl) {
+            if (false === $ddl || (is_string($ddl) && str_contains($sql, $ddl))) {
                 if ($throws) {
                     throw new \mysqli_sql_exception('ALTER command denied');
                 }
@@ -759,7 +756,7 @@ final class Upgrade275Test extends TestCase
     {
         $indexes = [];
         $statements = [];
-        $patch = $this->patchOn($this->schemaDb($indexes, $statements, false, true, $throws));
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements, 0, true, $throws));
 
         self::assertFalse($patch->check_tokensscopeindex());
         self::assertFalse($patch->apply_tokensscopeindex());
@@ -772,18 +769,45 @@ final class Upgrade275Test extends TestCase
     #[DataProvider('refusals')]
     public function aFailedRebuildNamesBothStatementsAndAFailedAddOnlyTheAdd(bool $throws): void
     {
-        // a connection without ALTER: every DDL statement fails
+        // false: a connection without ALTER, every DDL statement fails; 'ADD INDEX': only the ADD does
+        $drop  = 'ALTER TABLE `xoops_tokens` DROP INDEX `idx_scope_issued`';
+        $add   = 'ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)';
+        $wrong = ['idx_scope_issued' => ['columns' => ['issued_at', 'scope'], 'unique' => false]];
         foreach ([
-            'wrong shape' => [['idx_scope_issued' => ['columns' => ['issued_at', 'scope'], 'unique' => false]], 'DROP INDEX `idx_scope_issued`; ALTER TABLE'],
-            'missing'     => [[], 'retry: ALTER TABLE `xoops_tokens` ADD INDEX'],
-        ] as $case => [$indexes, $expected]) {
+            'wrong shape'               => [$wrong, false, [$drop, $add], true],
+            'wrong shape, DROP ran'     => [$wrong, 'ADD INDEX', [$drop, $add], false],
+            'missing'                   => [[], false, [$add], false],
+        ] as $case => [$indexes, $ddl, $tried, $dropLeft]) {
             $statements = [];
-            $patch = $this->patchOn($this->schemaDb($indexes, $statements, true, false, $throws));
+            $patch = $this->patchOn($this->schemaDb($indexes, $statements, PHP_INT_MAX, $ddl, $throws));
 
             self::assertFalse($patch->apply_tokensscopeindex(), $case);
-            self::assertStringContainsString($expected, $patch->message(), $case);
+            self::assertSame($tried, $statements, $case);
+            // what is left to do, read from the table after the DDL
+            self::assertSame($dropLeft, str_contains($patch->message(), 'DROP INDEX'), $case);
             self::assertStringContainsString('ADD INDEX `idx_scope_issued` (`scope`, `issued_at`);', $patch->message(), $case);
         }
+    }
+
+    #[Test]
+    #[DataProvider('refusals')]
+    public function aSchemaUnreadableAfterAFailedRebuildIsReportedAsUnreadable(bool $throws): void
+    {
+        // the first read finds the wrong shape; the read after the failed DDL is refused
+        $indexes = ['idx_scope_issued' => ['columns' => ['issued_at', 'scope'], 'unique' => false]];
+        $statements = [];
+        $patch = $this->patchOn($this->schemaDb($indexes, $statements, 1, false, $throws));
+
+        self::assertFalse($patch->apply_tokensscopeindex());
+        self::assertSame([
+            'ALTER TABLE `xoops_tokens` DROP INDEX `idx_scope_issued`',
+            'ALTER TABLE `xoops_tokens` ADD INDEX `idx_scope_issued` (`scope`, `issued_at`)',
+        ], $statements);
+        // reported as unreadable; whether either statement ran is unknown, so no DROP is
+        // suggested, which could remove a correct index
+        self::assertStringContainsString('Could not read the indexes', $patch->message());
+        self::assertStringContainsString('ADD INDEX `idx_scope_issued` (`scope`, `issued_at`);', $patch->message());
+        self::assertStringNotContainsString('DROP INDEX', $patch->message());
     }
 
     #[Test]

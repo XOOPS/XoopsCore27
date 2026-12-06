@@ -84,6 +84,18 @@ HTACCESS;
     /** Its columns, in index order: the scope is matched, the age is a range. */
     private const TOKENS_INDEX_COLUMNS = ['scope', 'issued_at'];
 
+    /** What indexState() found: the schema could not be read. */
+    private const INDEX_UNREADABLE = 'unreadable';
+
+    /** No index of that name. */
+    private const INDEX_ABSENT = 'absent';
+
+    /** An index of that name in another shape: the name is taken. */
+    private const INDEX_OTHER = 'other';
+
+    /** The expected index. */
+    private const INDEX_IN_PLACE = 'in place';
+
     /** Session key set when the file could not be written and the admin was told. */
     private const SKIP_KEY = 'xoops_upgrade_275_datahtaccess_skipped';
 
@@ -535,7 +547,7 @@ HTACCESS;
      */
     public function check_tokensscopeindex(): bool
     {
-        return self::TOKENS_INDEX_COLUMNS === $this->indexColumns($this->db->prefix('tokens'), self::TOKENS_INDEX);
+        return self::INDEX_IN_PLACE === $this->indexState($this->db->prefix('tokens'), self::TOKENS_INDEX, self::TOKENS_INDEX_COLUMNS);
     }
 
     /**
@@ -547,52 +559,61 @@ HTACCESS;
      */
     public function apply_tokensscopeindex(): bool
     {
-        $table    = $this->db->prefix('tokens');
-        $columns  = $this->indexColumns($table, self::TOKENS_INDEX);
+        $table     = $this->db->prefix('tokens');
+        $state     = $this->indexState($table, self::TOKENS_INDEX, self::TOKENS_INDEX_COLUMNS);
+        $dropIndex = 'ALTER TABLE `' . $table . '` DROP INDEX `' . self::TOKENS_INDEX . '`';
         // Derived from the constant, so apply_ cannot build a shape check_ rejects.
-        $addIndex = 'ALTER TABLE `' . $table . '` ADD INDEX `' . self::TOKENS_INDEX . '` (`'
-                  . implode('`, `', self::TOKENS_INDEX_COLUMNS) . '`)';
+        $addIndex  = 'ALTER TABLE `' . $table . '` ADD INDEX `' . self::TOKENS_INDEX . '` (`'
+                   . implode('`, `', self::TOKENS_INDEX_COLUMNS) . '`)';
 
-        if (null === $columns) {
+        if (self::INDEX_UNREADABLE === $state) {
             // No blind DDL: without the schema, an ADD could hit an index that exists.
             $this->logError(_XOOPS_UPGRADE_275_TOKENS_INDEX_UNREADABLE, $this->escapeForLog($table), $this->escapeForLog($addIndex . ';'));
             return false;
         }
-        if (self::TOKENS_INDEX_COLUMNS === $columns) {
+        if (self::INDEX_IN_PLACE === $state) {
             return true;
         }
-        // indexColumns() filters by shape, so a UNIQUE or prefixed index of this name reads
-        // as absent; its name is still taken, and ADD would fail on the duplicate.
-        $dropIndex = 'ALTER TABLE `' . $table . '` DROP INDEX `' . self::TOKENS_INDEX . '`';
-        if ($this->indexExists($table, self::TOKENS_INDEX)) {
+        // A UNIQUE, prefixed or otherwise different index of this name still holds the
+        // name, and ADD would fail on the duplicate.
+        if (self::INDEX_OTHER === $state) {
             $this->ddl($dropIndex);
         }
         $this->ddl($addIndex);
         // Verified as check_ verifies, which also accepts an index a concurrent run added.
-        if (self::TOKENS_INDEX_COLUMNS === $this->indexColumns($table, self::TOKENS_INDEX)) {
+        $state = $this->indexState($table, self::TOKENS_INDEX, self::TOKENS_INDEX_COLUMNS);
+        if (self::INDEX_IN_PLACE === $state) {
             return true;
         }
+        if (self::INDEX_UNREADABLE === $state) {
+            // Whether either statement ran is unknown, so no DROP is suggested: it could
+            // remove a correct index. A retry that can read the schema says what is left.
+            $this->logError(_XOOPS_UPGRADE_275_TOKENS_INDEX_UNREADABLE, $this->escapeForLog($table), $this->escapeForLog($addIndex . ';'));
+            return false;
+        }
         // What is left to do, from the table as it is now: the DROP may have run.
-        $manual = ($this->indexExists($table, self::TOKENS_INDEX) ? $dropIndex . '; ' : '') . $addIndex . ';';
+        $manual = (self::INDEX_OTHER === $state ? $dropIndex . '; ' : '') . $addIndex . ';';
         $this->logError(_XOOPS_UPGRADE_275_TOKENS_INDEX_NOT_ADDED, $this->escapeForLog($table), $this->escapeForLog($manual));
 
         return false;
     }
 
     /**
-     * Which columns does $indexName cover on $table, in index order?
+     * How does the index named $indexName on $table stand against the expected one?
      *
-     * Only a plain (NON_UNIQUE = 1), BTREE index of full columns counts, judged on every
-     * part of it: a UNIQUE index of the same name would refuse two tokens of one scope
-     * issued in the same second, and an index led by a prefixed column, say
-     * (hash(8), scope, issued_at), does not serve the cleanup. Any other index of this
-     * name reads as [], like a missing one.
+     * One read answers both questions, whether the name is taken and whether the index
+     * has the expected shape, so a failed read is never mistaken for a missing index.
+     * In place means a plain (NON_UNIQUE = 1), BTREE index of full columns, $columns in
+     * this order, judged on every part of it: a UNIQUE index of the same name would
+     * refuse two tokens of one scope issued in the same second, and an index led by a
+     * prefixed column, say (hash(8), scope, issued_at), does not serve the cleanup.
      *
-     * @param string $table     fully prefixed table name
-     * @param string $indexName index to inspect
-     * @return list<string>|null null when the schema cannot be read, [] when no such index
+     * @param string       $table     fully prefixed table name
+     * @param string       $indexName index to inspect
+     * @param list<string> $columns   the expected columns, in index order
+     * @return string one of the INDEX_* constants
      */
-    private function indexColumns(string $table, string $indexName): ?array
+    private function indexState(string $table, string $indexName, array $columns): string
     {
         $result = $this->read(
             'SELECT COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART FROM information_schema.STATISTICS'
@@ -602,40 +623,19 @@ HTACCESS;
             . ' ORDER BY SEQ_IN_INDEX'
         );
         if (!$this->db->isResultSet($result)) {
-            return null;
+            return self::INDEX_UNREADABLE;
         }
-        $columns = [];
+        $found = [];
+        $plain = true;
         while (is_array($row = $this->db->fetchRow($result))) {
-            if (1 !== (int) $row[1] || 'BTREE' !== strtoupper((string) $row[2]) || null !== $row[3]) {
-                return [];
-            }
-            $columns[] = (string) $row[0];
+            $plain   = $plain && 1 === (int) $row[1] && 'BTREE' === strtoupper((string) $row[2]) && null === $row[3];
+            $found[] = (string) $row[0];
+        }
+        if ([] === $found) {
+            return self::INDEX_ABSENT;
         }
 
-        return $columns;
-    }
-
-    /**
-     * Is the name $indexName taken on $table, whatever the index's shape?
-     *
-     * @param string $table     fully prefixed table name
-     * @param string $indexName index to look for
-     * @return bool false also when the schema cannot be read
-     */
-    private function indexExists(string $table, string $indexName): bool
-    {
-        $result = $this->read(
-            'SELECT COUNT(*) FROM information_schema.STATISTICS'
-            . ' WHERE TABLE_SCHEMA = DATABASE()'
-            . " AND TABLE_NAME = '" . $this->db->escape($table) . "'"
-            . " AND INDEX_NAME = '" . $this->db->escape($indexName) . "'"
-        );
-        if (!$this->db->isResultSet($result)) {
-            return false;
-        }
-        $row = $this->db->fetchRow($result);
-
-        return is_array($row) && (int) $row[0] > 0;
+        return $plain && $columns === $found ? self::INDEX_IN_PLACE : self::INDEX_OTHER;
     }
 
     /**

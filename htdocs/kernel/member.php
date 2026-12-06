@@ -776,16 +776,18 @@ class XoopsMemberHandler
         // The column name is matched as MySQL matches it, and the level is
         // taken only as an integer, so the decision, the listing and the write
         // all use the value the column will hold.
-        if (is_string($fieldName) && 'level' === strtolower($fieldName) && null !== $this->tokenHandler) {
+        $changesLevel = is_string($fieldName) && 'level' === strtolower($fieldName);
+        // updateAll() takes only a CriteriaElement, so other criteria would end in a
+        // TypeError; with a token handler, the listing and the writes below would
+        // drop them and reach every account. Refused either way.
+        if ($changesLevel && null !== $criteria && !($criteria instanceof CriteriaElement)) {
+            self::reportLevelChange('A change of level with criteria that are not a CriteriaElement was refused');
+            return false;
+        }
+        if ($changesLevel && null !== $this->tokenHandler) {
             $level = filter_var($fieldValue, FILTER_VALIDATE_INT);
             if (false === $level) {
                 self::reportLevelChange('A change of level to a value that is not an integer was refused');
-                return false;
-            }
-            // updateAll() takes only a CriteriaElement; the listing and the writes
-            // below must not drop anything else and so reach every account.
-            if (null !== $criteria && !($criteria instanceof CriteriaElement)) {
-                self::reportLevelChange('A change of level with criteria that are not a CriteriaElement was refused');
                 return false;
             }
             $fieldName  = 'level';
@@ -828,6 +830,11 @@ class XoopsMemberHandler
      * an account whose level changed after its devices were forgotten (one
      * deactivated meanwhile, its devices perhaps still live) no longer matches
      * and is not activated; nor is one the caller's criteria no longer select.
+     * The check is the level's value, not a version: an account activated and
+     * deactivated again in between is back at its listed level and is activated,
+     * as if this change had run after both. That deactivation, through this
+     * handler, forgot the devices the activation in between allowed, unless
+     * its own forget failed; a deactivation goes ahead then, with a warning.
      * One update per listed level and batch of accounts; every batch is tried.
      * The users table is MyISAM, so there is no transaction: a failed batch
      * leaves the others written, and the change is reported as failed.

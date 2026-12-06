@@ -815,13 +815,22 @@ class XoopsMemberHandler
         if ($user->getVar('level') != 0) {
             return true;
         }
+        $actkey = $user->getVar('actkey', 'n');
         $user->setVar('level', 1);
 
         // Clear activation key to make the activation link one-time-use
         $user->setVar('actkey', '');
 
         // Through insertUser(), which forgets the remembered devices on a change of level.
-        return $this->insertUser($user, true);
+        if ($this->insertUser($user, true)) {
+            return true;
+        }
+        // Not saved: the object goes back to the stored, inactive state, so a
+        // retry with it runs the activation again instead of returning early.
+        $user->setVar('level', 0);
+        $user->setVar('actkey', $actkey);
+
+        return false;
     }
 
     /**

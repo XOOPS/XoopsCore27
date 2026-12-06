@@ -680,6 +680,28 @@ class XoopsMemberHandlerTest extends TestCase
         $this->assertStringContainsString("`uid` = 5 AND `scope` = 'rememberme'", $sql[0]);
     }
 
+    public function testActivateUserLeavesARefusedAccountInactiveSoARetryTriesAgain(): void
+    {
+        $sql = [];
+        $this->wireTokenStore($sql, false);
+        $this->userHandler->method('getAll')->willReturn([['level' => 0]]);
+        $this->userHandler->expects($this->never())->method('insert');
+        $user = self::storedAccount(5, 0);
+        $user->assignVar('actkey', 'a1b2c3d4');
+
+        [$first] = self::recordingWarnings(fn () => $this->handler->activateUser($user));
+
+        $this->assertFalse($first);
+        // the object still matches the stored account, which the refusal left inactive
+        $this->assertSame(0, $user->getVar('level'));
+        $this->assertSame('a1b2c3d4', $user->getVar('actkey', 'n'));
+
+        [$second] = self::recordingWarnings(fn () => $this->handler->activateUser($user));
+
+        $this->assertFalse($second, 'a retry must not report an activation that was never saved');
+        $this->assertCount(2, $sql, 'the retry tries to forget the devices again');
+    }
+
     public function testForgetRememberedDevicesRevokesEveryLiveRememberRowOfTheAccount(): void
     {
         $sql = [];
@@ -1881,8 +1903,7 @@ class XoopsMemberHandlerTest extends TestCase
     {
         $user = $this->createMock(XoopsUser::class);
         $user->method('getVar')
-             ->with('level')
-             ->willReturn(0);
+             ->willReturnCallback(static fn (string $key) => 'level' === $key ? 0 : 'a1b2c3d4');
 
         $setVarCalls = [];
         $user->expects($this->exactly(2))
@@ -1922,13 +1943,19 @@ class XoopsMemberHandlerTest extends TestCase
     {
         $user = $this->createMock(XoopsUser::class);
         $user->method('getVar')
-             ->with('level')
-             ->willReturn(0);
+             ->willReturnCallback(static fn (string $key) => 'level' === $key ? 0 : 'a1b2c3d4');
+        $setVarCalls = [];
+        $user->method('setVar')
+             ->willReturnCallback(function ($key, $value) use (&$setVarCalls) {
+                 $setVarCalls[] = [$key, $value];
+             });
 
         $this->userHandler->method('insert')
                           ->willReturn(false);
 
         $this->assertFalse($this->handler->activateUser($user));
+        // the unsaved activation is undone on the object
+        $this->assertSame([['level', 0], ['actkey', 'a1b2c3d4']], array_slice($setVarCalls, 2));
     }
 
     // =========================================================================

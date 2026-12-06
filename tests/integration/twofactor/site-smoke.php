@@ -164,7 +164,7 @@ try {
         $page = $site->request($logoutRoute . '?op=logout', $abandon);
         siteCheck($page['status'] === 200 && str_contains($page['body'], 'Are you sure you want to log out?'), "Closed site did not confirm the sign-out on $logoutRoute: " . substr(strip_tags($page['body']), 0, 300));
         $forms = InstalledSite::parse($page['body'])->getElementsByTagName('form');
-        siteCheck($forms->length === 1 && $forms->item(0)->getAttribute('action') === $site->url . '/user.php', "Closed-site sign-out confirmation on $logoutRoute is not one form posting to user.php");
+        siteCheck($forms->length === 1 && $forms->item(0)->getAttribute('action') === $site->url . '/user.php' && strtolower($forms->item(0)->getAttribute('method')) === 'post', "Closed-site sign-out confirmation on $logoutRoute is not one form posting to user.php");
         siteCheck(!str_contains($page['body'], '/modules/') && preg_match('/^Cache-Control:.*no-store/mi', $page['headers']) === 1, "Closed-site sign-out confirmation on $logoutRoute shows more than the confirmation, or may be cached");
         $token = $site->token($page);
         siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), "A GET on $logoutRoute abandoned the pending challenge");
@@ -174,7 +174,15 @@ try {
         siteCheck(isset(siteSession($site, $abandon)['xoops2faPending']), "A token in the query string on $logoutRoute abandoned the pending challenge");
         $page = $site->request('/user.php', $abandon, $token + ['op' => 'logout']);
         // redirect_header() answers with a redirect page, or with redirect_message_ajax on, a Location to the home page.
-        siteCheck(str_contains($page['body'], 'You are now logged out') || ($page['status'] === 302 && $page['location'] === $site->url . '/'), "Confirmed sign-out from $logoutRoute did not send the visitor home: " . $page['status'] . ' ' . $page['location']);
+        $sentHome = $page['status'] === 302 && $page['location'] === $site->url . '/';
+        if (!$sentHome && $page['status'] === 200 && str_contains($page['body'], 'You are now logged out')) {
+            foreach (InstalledSite::parse($page['body'])->getElementsByTagName('meta') as $meta) {
+                if (strtolower($meta->getAttribute('http-equiv')) === 'refresh' && preg_match('/;\s*url=(.+)$/i', $meta->getAttribute('content'), $refresh) === 1) {
+                    $sentHome = trim($refresh[1]) === $site->url . '/';
+                }
+            }
+        }
+        siteCheck($sentHome, "Confirmed sign-out from $logoutRoute did not send the visitor home: " . $page['status'] . ' ' . $page['location']);
         $session = $site->session($abandon) ?? [];
         siteCheck(!isset($session['xoops2faPending']) && !isset($session['xoopsUserId']), "Confirmed sign-out from $logoutRoute did not abandon the pending challenge on a closed site");
         $page = $site->request('/user.php?op=2fa', $abandon);

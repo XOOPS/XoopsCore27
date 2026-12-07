@@ -76,7 +76,9 @@ function preloadWriteProbe(InstalledSite $site, string $dirname): void
             . "        file_put_contents(XOOPS_VAR_PATH . '/preload-probe.log', {$line} . \$mark . PHP_EOL, FILE_APPEND);\n    }\n";
     }
     $code = "<?php\ndefined('XOOPS_ROOT_PATH') || exit('Restricted access');\n\nclass {$class} extends XoopsPreloadItem\n{\n{$methods}}\n";
-    preloadCheck(false !== file_put_contents($dir . '/core.php', $code), 'Cannot write the probe preload of ' . $dirname);
+    // Exercise the case-insensitive extension contract on Linux.
+    $filename = $dirname === 'probec' ? 'core.PHP' : 'core.php';
+    preloadCheck(false !== file_put_contents($dir . '/' . $filename, $code), 'Cannot write the probe preload of ' . $dirname);
 }
 
 /**

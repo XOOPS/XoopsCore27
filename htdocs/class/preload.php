@@ -26,7 +26,7 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 
 XoopsLoad::load('XoopsLists');
 XoopsLoad::load('XoopsCache');
-require_once XOOPS_ROOT_PATH . '/class/pathguard.php';
+require_once XOOPS_ROOT_PATH . '/class/PathGuard.php';
 
 /**
  * Class for handling events
@@ -101,8 +101,12 @@ class XoopsPreload
                 continue;
             }
             foreach (XoopsLists::getFileListAsArray($dir) as $file) {
-                if (str_ends_with(strtolower($file), '.php') && $file !== 'index.php') {
-                    $this->_preloads[] = ['module' => $module, 'file' => substr($file, 0, -4)];
+                if (!str_ends_with(strtolower($file), '.php')) {
+                    continue;
+                }
+                $stem = substr($file, 0, -4);
+                if ($stem !== 'index') {
+                    $this->_preloads[] = ['module' => $module, 'file' => $stem, 'filename' => $file];
                 }
             }
         }
@@ -139,7 +143,7 @@ class XoopsPreload
      * Read active modules in the same order as xoops_setActiveModules().
      * Protector needs the list before the normal database layer starts.
      *
-     * @return list<string>|null Null on failure, including a failed row read.
+     * @return string[]|null Active module directory names, or null on failure.
      */
     protected function readActiveModules(): ?array
     {
@@ -212,7 +216,8 @@ class XoopsPreload
     {
         foreach ($this->_preloads as $preload) {
             $dir = $this->preloadDirectory($preload['module']);
-            $path = $dir === false ? false : PathGuard::resolveFile($dir, $preload['file'] . '.php', ['php']);
+            $filename = $preload['filename'] ?? ($preload['file'] . '.php');
+            $path = $dir === false ? false : PathGuard::resolveFile($dir, $filename, ['php']);
             if ($path === false) {
                 continue;
             }

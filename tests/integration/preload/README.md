@@ -3,7 +3,8 @@
 Run from the repository root with the same requirements and disposable
 database settings as `tests/integration/auth/run.php` (see
 `tests/integration/auth/README.md`, which also describes the installed site
-both use):
+both use). The preload runner also requires `LOCK TABLES` on the disposable
+database.
 
 ```sh
 XOOPS_2FA_TEST_DATABASE=xoops_twofactor_test \
@@ -20,9 +21,10 @@ step fails when the site logged a PHP error, warning, notice or deprecation.
 ## What runs
 
 The run writes four probe modules into the copied site and registers them:
-three active ones with different weights and one inactive one. Each probe's
-preload appends the events it receives to a log in `xoops_data`. The profile
-module is activated, which also empties the site's cache folder.
+three active ones with different weights and one inactive one. An active
+probe uses an uppercase `.PHP` extension. Each preload logs the events it
+receives in `xoops_data`. Activating the Profile module empties the site's
+cache folder.
 
 - The first request to `/user.php` starts without the `system_modules_active`
   cache entry. The active probes receive `core.include.common.start` before the

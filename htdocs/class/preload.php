@@ -80,8 +80,17 @@ class XoopsPreload
      */
     public function setPreloads()
     {
-        //$modules_list = XoopsLists::getDirListAsArray(XOOPS_ROOT_PATH . "/modules/");
-        if ($modules_list = XoopsCache::read('system_modules_active')) {
+        $modules_list = XoopsCache::read('system_modules_active');
+        if (!is_array($modules_list) || [] === $modules_list) {
+            // The entry is gone (cache files deleted, entry expired, folder cleared by a
+            // wizard). Listeners cannot be added later in this request: the first events
+            // fire before the database layer exists, and Protector's pre- and postcheck
+            // include each other when only the later events reach them. The list stays
+            // with this request; xoops_getActiveModules() writes the entry again later,
+            // as before, so an older read never replaces a list an administrator just saved.
+            $modules_list = $this->readActiveModules();
+        }
+        if ($modules_list) {
             $i = 0;
             foreach ($modules_list as $module) {
                 if (is_dir($dir = XOOPS_ROOT_PATH . "/modules/{$module}/preloads/")) {
@@ -99,6 +108,80 @@ class XoopsPreload
                 }
             }
         }
+    }
+
+    /**
+     * The directory names of the active modules, read from the database
+     *
+     * The same list, in the same order (weight, then mid), as xoops_setActiveModules().
+     * It runs before the database layer is loaded, so it opens a short mysqli connection
+     * of its own with a fixed query: loading XoopsDatabase here would make Protector's
+     * precheck behave as if it ran after the connection. It connects as
+     * XoopsMySQLDatabase::connect() does (persistent when XOOPS_DB_PCONNECT is 1, the
+     * configured charset), so it reuses the same pooled connection.
+     *
+     * @return string[] empty when the database settings are missing or the read fails
+     */
+    protected function readActiveModules(): array
+    {
+        foreach (['XOOPS_DB_HOST', 'XOOPS_DB_USER', 'XOOPS_DB_PASS', 'XOOPS_DB_NAME', 'XOOPS_DB_PREFIX'] as $setting) {
+            if (!defined($setting)) {
+                return [];
+            }
+        }
+        if (!extension_loaded('mysqli')) {
+            return [];
+        }
+        $reportMode = null;
+        $connection = null;
+        $modules    = [];
+        // Nothing may be printed: the XOOPS error handler does not exist yet. Failures
+        // become exceptions, and the warnings mysqli raises in spite of that (a persistent
+        // host where persistent connections are off) are dropped for this read only.
+        set_error_handler(static fn (): bool => true);
+        try {
+            $reportMode = (new mysqli_driver())->report_mode;
+            mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+            $link = mysqli_init();
+            if (false !== $link) {
+                $link->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+                $host = (defined('XOOPS_DB_PCONNECT') && 1 == XOOPS_DB_PCONNECT ? 'p:' : '') . XOOPS_DB_HOST;
+                $link->real_connect($host, XOOPS_DB_USER, XOOPS_DB_PASS, XOOPS_DB_NAME);
+                $connection = $link;
+                if (defined('XOOPS_DB_CHARSET') && '' !== XOOPS_DB_CHARSET) {
+                    $connection->set_charset(XOOPS_DB_CHARSET);
+                }
+                $result     = $connection->query(
+                    'SELECT `dirname` FROM `' . XOOPS_DB_PREFIX . '_modules` WHERE `isactive` = 1 ORDER BY `weight` ASC, `mid` ASC'
+                );
+                if ($result instanceof mysqli_result) {
+                    while (null !== ($row = $result->fetch_row())) {
+                        if (is_string($row[0] ?? null) && '' !== $row[0]) {
+                            $modules[] = $row[0];
+                        }
+                    }
+                    $result->free();
+                }
+            }
+        } catch (\Throwable) {
+            // Unreachable server, missing table (installer), refused login: run without
+            // module preloads, as before; the main connection reports the real failure.
+            $modules = [];
+        } finally {
+            if (null !== $connection) {
+                try {
+                    $connection->close();
+                } catch (\Throwable) {
+                    // The list is already read; a failed close changes nothing.
+                }
+            }
+            if (null !== $reportMode) {
+                mysqli_report($reportMode);
+            }
+            restore_error_handler();
+        }
+
+        return $modules;
     }
 
     /**

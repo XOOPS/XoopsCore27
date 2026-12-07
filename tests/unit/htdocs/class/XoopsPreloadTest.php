@@ -11,6 +11,29 @@ use XoopsPreload;
 use XoopsPreloadItem;
 
 /**
+ * XoopsPreload whose database read is replaced by a fixed list, counting the reads.
+ */
+final class ActiveModulesReadProbe extends XoopsPreload
+{
+    public int $reads = 0;
+
+    /**
+     * @param string[] $databaseList what the database read returns
+     */
+    public function __construct(private readonly array $databaseList)
+    {
+        parent::__construct();
+    }
+
+    protected function readActiveModules(): array
+    {
+        ++$this->reads;
+
+        return $this->databaseList;
+    }
+}
+
+/**
  * Test preload class used to verify event triggering.
  *
  * Defines static event methods that record whether they were called and
@@ -465,6 +488,101 @@ class XoopsPreloadTest extends TestCase
 
         $this->assertNotNull($constructor, 'XoopsPreload should have a constructor');
         $this->assertTrue($constructor->isProtected(), 'Constructor should be protected');
+    }
+
+    // ---------------------------------------------------------------
+    //  Active-module list when the cache entry is missing (#363)
+    // ---------------------------------------------------------------
+
+    /**
+     * A missing entry is read from the database for this request only: the entry itself is
+     * left to xoops_getActiveModules(), so an older read never replaces a newer list.
+     */
+    public function testMissingCacheEntryIsReadFromTheDatabaseForThisRequestOnly(): void
+    {
+        $this->withoutActiveModulesEntry(function (): void {
+            $probe = new ActiveModulesReadProbe(['nosuchmodule_a', 'nosuchmodule_b']);
+            $this->assertSame(1, $probe->reads);
+            $this->assertFalse(\XoopsCache::read('system_modules_active'));
+        });
+    }
+
+    /**
+     * An existing entry is used as it is, without reading the database.
+     */
+    public function testCacheHitDoesNotReadTheDatabase(): void
+    {
+        $this->withoutActiveModulesEntry(function (): void {
+            \XoopsCache::write('system_modules_active', ['nosuchmodule_c']);
+            $probe = new ActiveModulesReadProbe(['unused']);
+            $this->assertSame(0, $probe->reads);
+        });
+    }
+
+    /**
+     * Each preload directory of the database's list is registered, in the list's order.
+     */
+    public function testDatabaseListRegistersPreloadsInItsOrder(): void
+    {
+        $this->withoutActiveModulesEntry(function (): void {
+            $probe   = new ActiveModulesReadProbe(['profile', 'nosuchmodule_d', 'pm']);
+            $modules = array_values(array_unique(array_column($probe->_preloads, 'module')));
+            $this->assertSame(['profile', 'pm'], $modules);
+        });
+    }
+
+    /**
+     * A database that cannot be reached yields an empty list without printing anything,
+     * and hands back the caller's error handler and mysqli report mode; also with a
+     * persistent host where persistent connections are off, where mysqli warns in
+     * spite of strict reporting. Each case runs in its own process with display_errors on.
+     *
+     * @return array<string, array{0: array<string, int|string>}>
+     */
+    public static function unreachableDatabaseProvider(): array
+    {
+        return [
+            'closed port'                         => [['host' => '127.0.0.1:1', 'pconnect' => 0]],
+            'persistent, persistent switched off' => [['host' => '127.0.0.1:1', 'pconnect' => 1]],
+        ];
+    }
+
+    /**
+     * @param array<string, int|string> $spec
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreachableDatabaseProvider')]
+    public function testUnreachableDatabaseYieldsEmptyListQuietly(array $spec): void
+    {
+        if (!extension_loaded('mysqli')) {
+            $this->markTestSkipped('mysqli is not loaded');
+        }
+        $command = escapeshellarg(PHP_BINARY)
+            . ' -d display_errors=1 -d error_reporting=-1 -d mysqli.allow_persistent=0 '
+            . escapeshellarg(__DIR__ . '/fixtures/preload-read-runner.php') . ' '
+            . escapeshellarg(base64_encode((string) json_encode($spec)));
+        $output = (string) shell_exec($command . ' 2>&1');
+
+        $this->assertSame(
+            json_encode(['modules' => [], 'reportMode' => MYSQLI_REPORT_OFF, 'handlerRestored' => true]) . "\n",
+            $output
+        );
+    }
+
+    /**
+     * Runs $test with the active-module entry removed, then puts the entry back as it was.
+     */
+    private function withoutActiveModulesEntry(callable $test): void
+    {
+        $saved = \XoopsCache::read('system_modules_active');
+        \XoopsCache::delete('system_modules_active');
+        try {
+            $test();
+        } finally {
+            \XoopsCache::delete('system_modules_active');
+            if (false !== $saved) {
+                \XoopsCache::write('system_modules_active', $saved);
+            }
+        }
     }
 
     // ---------------------------------------------------------------

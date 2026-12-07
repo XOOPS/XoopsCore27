@@ -164,7 +164,7 @@ class ProfileField extends XoopsObject
                 break;
 
             case 'select':
-                $element = new XoopsFormSelect($caption, $name, $value);
+                $element = new XoopsFormSelect($caption, $name, $this->resolveOptionKey($value, $options) ?? $value);
                 // If options do not include an empty element, then add a blank option to prevent any default selection
                 //                if (!in_array('', array_keys($options))) {
                 if (!array_key_exists('', $options)) {
@@ -183,6 +183,7 @@ class ProfileField extends XoopsObject
                 break;
 
             case 'radio':
+                $value = $this->resolveOptionKey($value, $options) ?? $value;
                 $element = new XoopsFormRadio($caption, $name, (string) $value);
                 $element->addOptionArray($options);
                 break;
@@ -246,6 +247,43 @@ class ProfileField extends XoopsObject
     }
 
     /**
+     * Match a stored choice to its configured option key.
+     */
+    private function resolveOptionKey(mixed $value, array $options): ?string
+    {
+        if (!is_scalar($value)) {
+            return null;
+        }
+
+        $value = (string) $value;
+        if (array_key_exists($value, $options)) {
+            return $value;
+        }
+
+        $type = $this->getVar('field_valuetype');
+        if (!is_numeric($value) || !in_array($type, [XOBJ_DTYPE_INT, XOBJ_DTYPE_DECIMAL, XOBJ_DTYPE_FLOAT], true)) {
+            return null;
+        }
+
+        // MySQL FLOAT is single precision even though PHP uses doubles.
+        $storedFloat = $type === XOBJ_DTYPE_FLOAT ? pack('f', (float) $value) : null;
+        $match = null;
+        foreach (array_keys($options) as $key) {
+            if (!is_numeric($key)) {
+                continue;
+            }
+            if ($key == $value || ($storedFloat !== null && pack('f', (float) $key) === $storedFloat)) {
+                if ($match !== null) {
+                    return null;
+                }
+                $match = (string) $key;
+            }
+        }
+
+        return $match;
+    }
+
+    /**
      * Returns a value for output of this field
      *
      * @param XoopsUser      $user    {@link XoopsUser} object to get the value of
@@ -287,16 +325,15 @@ class ProfileField extends XoopsObject
 
             case 'select':
             case 'radio':
-                $value = is_array($value) ? $value[0] : $value;
+                $value = is_array($value) ? ($value[0] ?? null) : $value;
                 $options = $this->getVar('field_options');
-                if (isset($options[$value])) {
-                    $value = htmlspecialchars(defined($options[$value]) ? constant($options[$value]) : $options[$value], ENT_QUOTES | ENT_HTML5);
-                } else {
-                    $value = '';
+                $key = $this->resolveOptionKey($value, $options);
+                if ($key === null) {
+                    return '';
                 }
 
-                return $value;
-                break;
+                $label = $options[$key];
+                return htmlspecialchars(defined($label) ? constant($label) : $label, ENT_QUOTES | ENT_HTML5);
 
             case 'select_multi':
             case 'checkbox':

@@ -46,7 +46,14 @@ class XoopsFormSelectTimezone extends XoopsFormSelect
         $this->addOptionArray(XoopsLists::getTimeZoneList());
     }
 
-    /** Match stored decimal offsets to the canonical option keys. */
+    /**
+     * Add pre-selected offsets, normalizing numeric values to their option keys.
+     * Passing null adds no values.
+     *
+     * @param int|float|string|array<int|float|string>|null $value Offset or offsets to select.
+     * @return void
+     * @throws void
+     */
     public function setValue($value)
     {
         parent::setValue(array_map(

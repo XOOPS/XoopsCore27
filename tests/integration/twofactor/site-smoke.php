@@ -214,6 +214,12 @@ try {
         (102, '01932', 'rename-second@example.invalid', 1),
         (103, 'CaseName', 'rename-third@example.invalid', 1)");
     $adminUsers = '/modules/system/admin.php?fct=users';
+    $userEditDefaults = [
+        'timezone_offset' => '0',
+        'notify_method' => '1',
+        'notify_mode' => '0',
+        'uorder' => '0',
+    ];
     foreach ([
         [101, '01932', 'rename-first@example.invalid', '1932'],
         [103, 'casename', 'rename-third@example.invalid', 'casename'],
@@ -221,7 +227,7 @@ try {
         $form = $site->request($adminUsers . '&op=users_edit&uid=' . $targetUid, $cookies);
         $saved = $site->request($adminUsers, $cookies, $site->token($form) + [
             'op' => 'users_save', 'uid' => $targetUid, 'uname' => $newName, 'email' => $email,
-        ]);
+        ] + $userEditDefaults);
         $storedName = $db->execute_query("SELECT uname FROM `{$prefix}_users` WHERE uid=?", [$targetUid])->fetch_row()[0];
         siteCheck($storedName === $expectedName, 'Users admin saved the wrong name for account ' . $targetUid);
         if ($newName !== $expectedName) {
@@ -235,7 +241,8 @@ try {
     $response = $site->request($adminUsers, $cookies, $site->token($form) + [
         'op' => 'users_save', 'uid' => 103, 'uname' => 'casename', 'email' => 'rename-third@example.invalid',
         'password' => '73100621', 'pass2' => '073100621',
-    ]);
+    ] + $userEditDefaults);
+    siteCheck(str_contains($response['body'], 'the new passwords do not match'), 'Users admin omitted the password mismatch error');
     siteCheck(
         $db->query("SELECT pass FROM `{$prefix}_users` WHERE uid=103")->fetch_row()[0] === $passwordBefore,
         'Users admin accepted different password and confirmation strings'

@@ -416,18 +416,18 @@ class CriteriaTest extends TestCase
         $this->assertSame("`name` = 'John'", $c->render($this->db));
     }
 
-    public function testRenderNumericStringTreatedAsInt(): void
+    public function testRenderNumericStringStaysQuoted(): void
     {
         $c = new Criteria('uid', '42');
 
-        $this->assertSame('`uid` = 42', $c->render($this->db));
+        $this->assertSame("`uid` = '42'", $c->render($this->db));
     }
 
     public function testRenderNegativeNumericString(): void
     {
         $c = new Criteria('offset', '-10');
 
-        $this->assertSame('`offset` = -10', $c->render($this->db));
+        $this->assertSame("`offset` = '-10'", $c->render($this->db));
     }
 
     // =========================================================================
@@ -1508,10 +1508,20 @@ class CriteriaTest extends TestCase
             'string equal'         => ['name', 'Alice', '=', "`name` = 'Alice'"],
             'string not equal'     => ['status', 'deleted', '!=', "`status` != 'deleted'"],
             'string diamond ne'    => ['role', 'guest', '<>', "`role` <> 'guest'"],
-            'numeric string'       => ['uid', '42', '=', '`uid` = 42'],
-            'negative numeric str' => ['balance', '-5', '=', '`balance` = -5'],
+            'numeric string'       => ['uid', '42', '=', "`uid` = '42'"],
+            'negative numeric str' => ['balance', '-5', '=', "`balance` = '-5'"],
             'zero int'             => ['count', 0, '=', '`count` = 0'],
-            'zero string'          => ['count', '0', '=', '`count` = 0'],
+            'zero string'          => ['count', '0', '=', "`count` = '0'"],
+            'digit-only username'  => ['uname', '666', '=', "`uname` = '666'"],
+            'leading zeros ne'     => ['uname', '0123', '!=', "`uname` != '0123'"],
+            'zeros diamond ne'     => ['uname', '000', '<>', "`uname` <> '000'"],
+            'long digit string'    => ['code', '99999999999999999999', '=', "`code` = '99999999999999999999'"],
+            'digit string less'    => ['code', '0123', '<', "`code` < '0123'"],
+            'digit string greater' => ['code', '0123', '>', "`code` > '0123'"],
+            'digit string lte'     => ['code', '0123', '<=', "`code` <= '0123'"],
+            'digit string gte'     => ['code', '0123', '>=', "`code` >= '0123'"],
+            'positive int'         => ['uid', 666, '=', '`uid` = 666'],
+            'negative int'         => ['offset', -10, '=', '`offset` = -10'],
         ];
     }
 
@@ -1732,8 +1742,7 @@ class CriteriaTest extends TestCase
     {
         $c = new Criteria('zipcode', '01234');
 
-        // '01234' matches /^-?\d+$/ so it gets cast to int
-        $this->assertSame('`zipcode` = 1234', $c->render($this->db));
+        $this->assertSame("`zipcode` = '01234'", $c->render($this->db));
     }
 
     // =========================================================================

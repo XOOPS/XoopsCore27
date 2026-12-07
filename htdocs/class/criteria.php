@@ -717,9 +717,9 @@ class Criteria extends CriteriaElement
                 $safeValue = '``';
             }
         } else {
-            // Regular value - keep integers numeric; quote strings
-            if (is_int($this->value) || (is_string($this->value) && preg_match('/^-?\d+$/', $this->value))) {
-                $safeValue = (string)(int)$this->value;
+            // Quote digit strings so comparisons on text columns stay textual.
+            if (is_int($this->value)) {
+                $safeValue = (string)$this->value;
             } else {
                 $safeValue = $db->quote((string)$this->value);
             }

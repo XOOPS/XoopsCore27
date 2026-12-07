@@ -246,6 +246,20 @@ class ProfileFieldTest extends TestCase
     }
 
     #[Test]
+    public function multipleChoiceOutputKeepsPaddedAndPlainKeysDistinct(): void
+    {
+        $field = $this->getMockBuilder(\ProfileField::class)->onlyMethods(['getUserVars'])->getMock();
+        $field->method('getUserVars')->willReturn([]);
+        $field->setVar('field_name', 'code');
+        $field->setVar('field_type', 'select_multi');
+        $field->setVar('field_options', ['0012' => 'Padded', 12 => 'Plain']);
+        $profile = new \XoopsObject();
+        $profile->initVar('code', XOBJ_DTYPE_ARRAY, ['0012']);
+
+        self::assertSame(['0012' => 'Padded'], $field->getOutputValue(new \XoopsObject(), $profile));
+    }
+
+    #[Test]
     public function getValueForSaveTextareaReturnsValue(): void
     {
         $field = new \ProfileField();

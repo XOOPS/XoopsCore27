@@ -301,10 +301,11 @@ class ProfileField extends XoopsObject
             case 'select_multi':
             case 'checkbox':
                 $options = $this->getVar('field_options');
+                $values  = array_map('strval', (array) $value);
                 $ret     = [];
                 if (count($options) > 0) {
                     foreach (array_keys($options) as $key) {
-                        if (in_array($key, $value)) {
+                        if (in_array((string) $key, $values, true)) {
                             $ret[$key] = htmlspecialchars(defined($options[$key]) ? constant($options[$key]) : $options[$key], ENT_QUOTES | ENT_HTML5);
                         }
                     }

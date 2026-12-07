@@ -563,7 +563,7 @@ if (!Request::hasVar('user_submit', 'POST')) {
     foreach (array_keys($items_match) as $var) {
         if (Request::hasVar($var, 'POST')) {
             $match = Request::getInt("{$var}_match", XOOPS_MATCH_START, 'POST');
-            $value = $xoopsDB->escape(Request::getString($var, '', 'POST'));
+            $value = Request::getString($var, '', 'POST');
             switch ($match) {
                 case XOOPS_MATCH_START:
                     $criteria->add(new Criteria($var, $value . '%', 'LIKE'));
@@ -591,13 +591,13 @@ if (!Request::hasVar('user_submit', 'POST')) {
         $criteria->add(new Criteria('url', $url . '%', 'LIKE'));
     }
     if (Request::hasVar('user_from', 'POST')) {
-        $criteria->add(new Criteria('user_from', '%' . $xoopsDB->escape(Request::getString('user_from', '', 'POST')) . '%', 'LIKE'));
+        $criteria->add(new Criteria('user_from', '%' . Request::getString('user_from', '', 'POST') . '%', 'LIKE'));
     }
     if (Request::hasVar('user_intrest', 'POST')) {
-        $criteria->add(new Criteria('user_intrest', '%' . $xoopsDB->escape(Request::getString('user_intrest', '', 'POST')) . '%', 'LIKE'));
+        $criteria->add(new Criteria('user_intrest', '%' . Request::getString('user_intrest', '', 'POST') . '%', 'LIKE'));
     }
     if (Request::hasVar('user_occ', 'POST')) {
-        $criteria->add(new Criteria('user_occ', '%' . $xoopsDB->escape(Request::getString('user_occ', '', 'POST')) . '%', 'LIKE'));
+        $criteria->add(new Criteria('user_occ', '%' . Request::getString('user_occ', '', 'POST') . '%', 'LIKE'));
     }
     foreach (['last_login', 'user_regdate'] as $var) {
         if (Request::hasVar("{$var}_more", 'POST') && is_numeric(Request::getString("{$var}_more", '', 'POST'))) {

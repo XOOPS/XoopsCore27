@@ -226,7 +226,7 @@ switch ($op) {
         $email = Request::hasVar('email', 'GET') ? Request::getString('email', '', 'GET') : Request::getString('email', '', 'POST');
         $email_match = Request::hasVar('email_match', 'GET') ? Request::getInt('email_match', 0, 'GET') : Request::getInt('email_match', 0, 'POST');
         if ($email !== '') {
-            $string = $xoopsDB->escape(trim($email));
+            $string = trim($email);
             switch ($email_match) {
                 case XOOPS_MATCH_START:
                     $string .= '%';
@@ -262,13 +262,13 @@ switch ($op) {
 
                 //If field value is sent through request and is not an empty value
                 switch ($fields[$i]->getVar('field_valuetype')) {
-                    case XOBJ_DTYPE_OTHER:
                     case XOBJ_DTYPE_INT:
                         $value        = array_map('intval', $fieldValues);
                         $searchvars[] = $fieldname;
                         $criteria->add(new Criteria($fieldname, $value, 'IN'));
                         break;
 
+                    case XOBJ_DTYPE_OTHER:
                     case XOBJ_DTYPE_URL:
                     case XOBJ_DTYPE_TXTBOX:
                     case XOBJ_DTYPE_TXTAREA:
@@ -283,7 +283,6 @@ switch ($op) {
             } else {
                 //Other fields (not radio, not select)
                 switch ($fields[$i]->getVar('field_valuetype')) {
-                    case XOBJ_DTYPE_OTHER:
                     case XOBJ_DTYPE_INT:
                         $largerVal  = Request::hasVar($fieldname . '_larger', 'GET') ? Request::getString($fieldname . '_larger', '', 'GET') : Request::getString($fieldname . '_larger', '', 'POST');
                         $smallerVal = Request::hasVar($fieldname . '_smaller', 'GET') ? Request::getString($fieldname . '_smaller', '', 'GET') : Request::getString($fieldname . '_smaller', '', 'POST');
@@ -345,13 +344,14 @@ switch ($op) {
                         }
                         break;
 
+                    case XOBJ_DTYPE_OTHER:
                     case XOBJ_DTYPE_URL:
                     case XOBJ_DTYPE_TXTBOX:
                     case XOBJ_DTYPE_TXTAREA:
                         $textFieldVal = Request::hasVar($fieldname, 'GET') ? Request::getString($fieldname, '', 'GET') : Request::getString($fieldname, '', 'POST');
                         $textFieldMatch = Request::hasVar($fieldname . '_match', 'GET') ? Request::getInt($fieldname . '_match', 0, 'GET') : Request::getInt($fieldname . '_match', 0, 'POST');
                         if ($textFieldVal !== '') {
-                            $value = $xoopsDB->escape(trim($textFieldVal));
+                            $value = trim($textFieldVal);
                             switch ($textFieldMatch) {
                                 case XOOPS_MATCH_START:
                                     $value .= '%';

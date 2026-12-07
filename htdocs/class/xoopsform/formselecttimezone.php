@@ -45,4 +45,13 @@ class XoopsFormSelectTimezone extends XoopsFormSelect
         parent::__construct($caption, $name, $value, $size);
         $this->addOptionArray(XoopsLists::getTimeZoneList());
     }
+
+    /** Match stored decimal offsets to the canonical option keys. */
+    public function setValue($value)
+    {
+        parent::setValue(array_map(
+            static fn ($offset) => is_numeric($offset) ? (string) (0 + $offset) : $offset,
+            (array) $value
+        ));
+    }
 }

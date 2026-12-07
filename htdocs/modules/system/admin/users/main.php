@@ -202,27 +202,31 @@ case 'users_save':
         }
 
         // --- Validation ---
-        if (($edituser->getVar('uname', 'n') != Request::getString('uname')) &&
-            $member_handler->getUserCount(new Criteria('uname', $xoopsDB->escape(Request::getString('uname')))) > 0) {
-            xoops_error(sprintf(_AM_SYSTEM_USERS_PSEUDO_ERROR, htmlspecialchars(Request::getString('uname'), ENT_QUOTES | ENT_HTML5)));
-            break;
+        $uname = Request::getString('uname', '', 'POST');
+        if ($edituser->getVar('uname', 'n') !== $uname) {
+            $duplicate = new CriteriaCompo(new Criteria('uname', [$uname], 'IN'));
+            $duplicate->add(new Criteria('uid', (int) $edituser->getVar('uid'), '<>'));
+            if ($member_handler->getUserCount($duplicate) > 0) {
+                xoops_error(sprintf(_AM_SYSTEM_USERS_PSEUDO_ERROR, htmlspecialchars($uname, ENT_QUOTES | ENT_HTML5)));
+                break;
+            }
         }
 
         if ($edituser->getVar('email', 'n') != Request::getEmail('email') &&
-            $member_handler->getUserCount(new Criteria('email', $xoopsDB->escape(Request::getEmail('email')))) > 0) {
+            $member_handler->getUserCount(new Criteria('email', Request::getEmail('email'))) > 0) {
             xoops_error(sprintf(_AM_SYSTEM_USERS_MAIL_ERROR, htmlspecialchars(Request::getEmail('email'), ENT_QUOTES | ENT_HTML5)));
             break;
         }
 
         if ('' !== Request::getVar('pass2', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM) &&
-            Request::getVar('password', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM) != Request::getVar('pass2', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM)) {
+            Request::getVar('password', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM) !== Request::getVar('pass2', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM)) {
             xoops_error(_AM_SYSTEM_USERS_STNPDNM);
             break;
         }
 
         if ('' !== Request::getVar('pass2', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM) &&
             '' !== Request::getVar('password', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM) &&
-            mb_strtolower(Request::getVar('password', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM), 'UTF-8') === mb_strtolower(Request::getString('uname'), 'UTF-8')) {
+            mb_strtolower(Request::getVar('password', '', 'POST', 'string', Request::MASK_ALLOW_RAW | Request::MASK_NO_TRIM), 'UTF-8') === mb_strtolower($uname, 'UTF-8')) {
             xoops_error(_AM_SYSTEM_USERS_PWDEQUALSUNAME);
             break;
         }
@@ -239,7 +243,7 @@ case 'users_save':
 
         // Apply changes
         $edituser->setVar('name', Request::getString('name'));
-        $edituser->setVar('uname', Request::getString('uname'));
+        $edituser->setVar('uname', $uname);
         $edituser->setVar('email', Request::getEmail('email'));
         $edituser->setVar('url', formatURL(Request::getUrl('url')));
         $edituser->setVar('user_icq', Request::getString('user_icq'));
@@ -313,7 +317,7 @@ case 'users_save':
         $member_handler = xoops_getHandler('member');
 
         // Unique username
-        if ($member_handler->getUserCount(new Criteria('uname', $xoopsDB->escape(Request::getString('uname')))) > 0) {
+        if ($member_handler->getUserCount(new Criteria('uname', Request::getString('uname'))) > 0) {
             xoops_error('User name ' . htmlspecialchars(Request::getString('uname'), ENT_QUOTES | ENT_HTML5) . ' already exists');
             break;
         }
@@ -603,16 +607,16 @@ case 'users_save':
                 $match = (!empty($user_uname_match)) ? $user_uname_match : XOOPS_MATCH_START;
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('uname', $xoopsDB->escape(Request::getString('uname', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('uname', Request::getString('uname', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('uname', '%' . $xoopsDB->escape(Request::getString('uname', '')), 'LIKE'));
+                        $criteria->add(new Criteria('uname', '%' . Request::getString('uname', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('uname', $xoopsDB->escape(Request::getString('uname', ''))));
+                        $criteria->add(new Criteria('uname', Request::getString('uname', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('uname', '%' . $xoopsDB->escape(Request::getString('uname', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('uname', '%' . Request::getString('uname', '') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;uname=' . htmlspecialchars($user_uname, ENT_QUOTES | ENT_HTML5) . '&amp;user_uname_match=' . htmlspecialchars($user_uname_match, ENT_QUOTES | ENT_HTML5);
@@ -623,16 +627,16 @@ case 'users_save':
                 $match = Request::getString('user_name_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('name', $xoopsDB->escape(Request::getString('user_name', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('name', Request::getString('user_name', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('name', '%' . $xoopsDB->escape(Request::getString('user_name', ''))), 'LIKE');
+                        $criteria->add(new Criteria('name', '%' . Request::getString('user_name', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('name', $xoopsDB->escape(Request::getString('user_name', ''))));
+                        $criteria->add(new Criteria('name', Request::getString('user_name', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('name', '%' . $xoopsDB->escape(Request::getString('user_name', '', 'POST')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('name', '%' . Request::getString('user_name', '', 'POST') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_name=' . htmlspecialchars($user_name, ENT_QUOTES | ENT_HTML5) . '&amp;user_name_match=' . htmlspecialchars(Request::getString('user_name_match'), ENT_QUOTES | ENT_HTML5);
@@ -643,16 +647,16 @@ case 'users_save':
                 $match = Request::getString('user_email_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('email', $xoopsDB->escape(Request::getString('user_email', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('email', Request::getString('user_email', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('email', '%' . $xoopsDB->escape(Request::getString('user_email', '')), 'LIKE'));
+                        $criteria->add(new Criteria('email', '%' . Request::getString('user_email', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('email', $xoopsDB->escape(Request::getString('user_email', ''))));
+                        $criteria->add(new Criteria('email', Request::getString('user_email', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('email', '%' . $xoopsDB->escape(Request::getString('user_email', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('email', '%' . Request::getString('user_email', '') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_email=' . htmlspecialchars($user_email, ENT_QUOTES | ENT_HTML5) . '&amp;user_email_match=' . htmlspecialchars($user_email_match, ENT_QUOTES | ENT_HTML5);
@@ -661,7 +665,7 @@ case 'users_save':
             $user_url_match = Request::getInt('user_url_match', 0);
             if (Request::hasVar('user_url')) {
                 $url = formatURL(Request::getUrl('user_url'));
-                $criteria->add(new Criteria('url', '%' . $xoopsDB->escape(Request::getString('user_url', '')) . '%', 'LIKE'));
+                $criteria->add(new Criteria('url', '%' . Request::getString('user_url', '') . '%', 'LIKE'));
                 $requete_pagenav .= '&amp;user_url=' . htmlspecialchars(Request::getString('user_url'), ENT_QUOTES | ENT_HTML5);
             }
             $user_icq = Request::getString('user_icq');
@@ -670,16 +674,16 @@ case 'users_save':
                 $match = Request::getString('user_icq_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('user_icq', $xoopsDB->escape(Request::getString('user_icq', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_icq', Request::getString('user_icq', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('user_icq', '%' . $xoopsDB->escape(Request::getString('user_icq', '')), 'LIKE'));
+                        $criteria->add(new Criteria('user_icq', '%' . Request::getString('user_icq', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('user_icq', $xoopsDB->escape(Request::getString('user_icq', ''))));
+                        $criteria->add(new Criteria('user_icq', Request::getString('user_icq', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('user_icq', '%' . $xoopsDB->escape(Request::getString('user_icq', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_icq', '%' . Request::getString('user_icq', '') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_icq=' . htmlspecialchars($user_icq, ENT_QUOTES | ENT_HTML5) . '&amp;user_icq_match=' . htmlspecialchars($user_icq_match, ENT_QUOTES | ENT_HTML5);
@@ -691,16 +695,16 @@ case 'users_save':
                 $match = Request::getString('user_aim_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('user_aim', $xoopsDB->escape(Request::getString('user_aim', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_aim', Request::getString('user_aim', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('user_aim', '%' . $xoopsDB->escape(Request::getString('user_aim', '')), 'LIKE'));
+                        $criteria->add(new Criteria('user_aim', '%' . Request::getString('user_aim', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('user_aim', $xoopsDB->escape(Request::getString('user_aim', ''))));
+                        $criteria->add(new Criteria('user_aim', Request::getString('user_aim', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('user_aim', '%' . $xoopsDB->escape(Request::getString('user_aim', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_aim', '%' . Request::getString('user_aim', '') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_aim=' . htmlspecialchars($user_aim, ENT_QUOTES | ENT_HTML5) . '&amp;user_aim_match=' . htmlspecialchars($user_aim_match, ENT_QUOTES | ENT_HTML5);
@@ -711,16 +715,16 @@ case 'users_save':
                 $match = Request::getString('user_yim_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('user_yim', $xoopsDB->escape(Request::getString('user_yim')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_yim', Request::getString('user_yim') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('user_yim', '%' . $xoopsDB->escape(Request::getString('user_yim')), 'LIKE'));
+                        $criteria->add(new Criteria('user_yim', '%' . Request::getString('user_yim'), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('user_yim', $xoopsDB->escape(Request::getString('user_yim'))));
+                        $criteria->add(new Criteria('user_yim', Request::getString('user_yim')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('user_yim', '%' . $xoopsDB->escape(Request::getString('user_yim')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_yim', '%' . Request::getString('user_yim') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_yim=' . htmlspecialchars(Request::getString('user_yim'), ENT_QUOTES | ENT_HTML5) . '&amp;user_yim_match=' . htmlspecialchars(Request::getString('user_yim_match'), ENT_QUOTES | ENT_HTML5);
@@ -732,33 +736,33 @@ case 'users_save':
                 $match = Request::getString('user_msnm_match', XOOPS_MATCH_START);
                 switch ($match) {
                     case XOOPS_MATCH_START:
-                        $criteria->add(new Criteria('user_msnm', $xoopsDB->escape(Request::getString('user_msnm', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_msnm', Request::getString('user_msnm', '') . '%', 'LIKE'));
                         break;
                     case XOOPS_MATCH_END:
-                        $criteria->add(new Criteria('user_msnm', '%' . $xoopsDB->escape(Request::getString('user_msnm', '')), 'LIKE'));
+                        $criteria->add(new Criteria('user_msnm', '%' . Request::getString('user_msnm', ''), 'LIKE'));
                         break;
                     case XOOPS_MATCH_EQUAL:
-                        $criteria->add(new Criteria('user_msnm', $xoopsDB->escape(Request::getString('user_msnm', ''))));
+                        $criteria->add(new Criteria('user_msnm', Request::getString('user_msnm', '')));
                         break;
                     case XOOPS_MATCH_CONTAIN:
-                        $criteria->add(new Criteria('user_msnm', '%' . $xoopsDB->escape(Request::getString('user_msnm', '')) . '%', 'LIKE'));
+                        $criteria->add(new Criteria('user_msnm', '%' . Request::getString('user_msnm', '') . '%', 'LIKE'));
                         break;
                 }
                 $requete_pagenav .= '&amp;user_msnm=' . htmlspecialchars($user_msnm . '&amp;user_msnm_match=' . htmlspecialchars($user_msnm_match, ENT_QUOTES | ENT_HTML5), ENT_QUOTES | ENT_HTML5);
             }
 
             if (Request::hasVar('user_from')) {
-                $criteria->add(new Criteria('user_from', '%' . $xoopsDB->escape(Request::getString('user_from')) . '%', 'LIKE'));
+                $criteria->add(new Criteria('user_from', '%' . Request::getString('user_from') . '%', 'LIKE'));
                 $requete_pagenav .= '&amp;user_from=' . htmlspecialchars(Request::getString('user_from'), ENT_QUOTES | ENT_HTML5);
             }
 
             if (Request::hasVar('user_intrest')) {
-                $criteria->add(new Criteria('user_intrest', '%' . $xoopsDB->escape(Request::getString('user_intrest')) . '%', 'LIKE'));
+                $criteria->add(new Criteria('user_intrest', '%' . Request::getString('user_intrest') . '%', 'LIKE'));
                 $requete_pagenav .= '&amp;user_intrest=' . htmlspecialchars(Request::getString('user_intrest'), ENT_QUOTES | ENT_HTML5);
             }
 
             if (Request::hasVar('user_occ')) {
-                $criteria->add(new Criteria('user_occ', '%' . $xoopsDB->escape(Request::getString('user_occ')) . '%', 'LIKE'));
+                $criteria->add(new Criteria('user_occ', '%' . Request::getString('user_occ') . '%', 'LIKE'));
                 $requete_pagenav .= '&amp;user_occ=' . htmlspecialchars(Request::getString('user_occ'), ENT_QUOTES | ENT_HTML5);
             }
 

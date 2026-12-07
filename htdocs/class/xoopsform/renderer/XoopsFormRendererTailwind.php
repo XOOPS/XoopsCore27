@@ -276,13 +276,13 @@ class XoopsFormRendererTailwind implements XoopsFormRendererInterface, XoopsForm
 
         $ret          = '<div class="' . $containerCls . '">';
         $idSuffix     = 0;
-        $elementValue = $element->getValue();
+        $elementValue = $this->optionValueStrings($element->getValue());
         $extra        = $this->renderExtra($element);
         $delimiter    = $element->getDelimeter();
 
         foreach ($element->getOptions() as $value => $name) {
             ++$idSuffix;
-            $checked = $this->isOptionChecked($value, $elementValue) ? ' checked' : '';
+            $checked = in_array((string) $value, $elementValue, true) ? ' checked' : '';
             $inputId = $this->esc($elementId . $idSuffix);
             $labelHtml = $type === 'radio' ? $this->renderOptionLabel((string) $name) : $this->escLabel((string) $name);
             $ariaLabel = '';
@@ -308,23 +308,6 @@ class XoopsFormRendererTailwind implements XoopsFormRendererInterface, XoopsForm
         $ret .= '</div>';
 
         return $ret;
-    }
-
-    /**
-     * Determine whether a given option value should be marked as checked.
-     *
-     * @param mixed $optionValue value of the option being rendered
-     * @param mixed $current     current value(s) selected on the element
-     *
-     * @return bool true when the option should render as checked
-     */
-    private function isOptionChecked($optionValue, $current): bool
-    {
-        if (is_array($current)) {
-            return in_array((string) $optionValue, array_map('strval', $current), true);
-        }
-
-        return (string) $optionValue === (string) $current;
     }
 
     /**
@@ -661,8 +644,8 @@ EOJS;
     {
         $name    = $this->esc($element->getName(false));
         $title   = $this->esc($element->getTitle(false));
-        $value   = $element->getValue();
-        $options = $element->getOptions();
+        $valueStrings = $this->optionValueStrings($element->getValue());
+        $options      = $element->getOptions();
 
         $ret = '<select class="select select-bordered w-full"'
             . self::ATTR_SIZE . (int) $element->getSize() . '"'
@@ -672,8 +655,6 @@ EOJS;
         } else {
             $ret .= self::ATTR_NAME . $name . self::ATTR_ID . $name . self::ATTR_TITLE . $title . '">';
         }
-        // XoopsFormSelect::getValue() always returns an array
-        $valueStrings = array_map('strval', $value);
         foreach ($options as $optValue => $optName) {
             $selected = in_array((string) $optValue, $valueStrings, true) ? ' selected' : '';
             $ret .= '<option value="' . $this->esc($optValue) . '"' . $selected . '>'

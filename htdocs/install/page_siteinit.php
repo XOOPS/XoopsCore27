@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!filter_var($vars['adminmail'], FILTER_VALIDATE_EMAIL)) {
         $error['email'][] = ERR_INVALID_EMAIL;
     }
-    if ($vars['adminpass'] != $vars['adminpass2']) {
+    if ($vars['adminpass'] !== $vars['adminpass2']) {
         $error['pass'][] = ERR_PASSWORD_MATCH;
     }
     if (str_contains((string) $vars['adminpass'], "\0")) {

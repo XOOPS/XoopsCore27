@@ -19,6 +19,7 @@ final class ActiveModulesReadProbe extends XoopsPreload
 
     /**
      * @param string[] $databaseList what the database read returns
+     * @throws void
      */
     public function __construct(private readonly array $databaseList)
     {
@@ -134,11 +135,9 @@ class XoopsPreloadTest extends TestCase
 
         // Save original events and preloads
         $eventsProp = $ref->getProperty('_events');
-        $eventsProp->setAccessible(true);
         $this->originalEvents = $eventsProp->getValue($instance);
 
         $preloadsProp = $ref->getProperty('_preloads');
-        $preloadsProp->setAccessible(true);
         $this->originalPreloads = $preloadsProp->getValue($instance);
 
         // Reset test preload state
@@ -153,11 +152,9 @@ class XoopsPreloadTest extends TestCase
         $ref  = new ReflectionClass($instance);
 
         $eventsProp = $ref->getProperty('_events');
-        $eventsProp->setAccessible(true);
         $eventsProp->setValue($instance, $this->originalEvents);
 
         $preloadsProp = $ref->getProperty('_preloads');
-        $preloadsProp->setAccessible(true);
         $preloadsProp->setValue($instance, $this->originalPreloads);
     }
 
@@ -317,7 +314,6 @@ class XoopsPreloadTest extends TestCase
         // Inject both handlers for the same event
         $ref  = new ReflectionClass($instance);
         $prop = $ref->getProperty('_events');
-        $prop->setAccessible(true);
         $events = $prop->getValue($instance);
 
         $events['testaction'] = [
@@ -428,7 +424,6 @@ class XoopsPreloadTest extends TestCase
         if (empty($instance->_preloads)) {
             $ref  = new ReflectionClass($instance);
             $prop = $ref->getProperty('_preloads');
-            $prop->setAccessible(true);
             $prop->setValue($instance, [
                 ['module' => 'system', 'file' => 'test_preload'],
             ]);
@@ -501,8 +496,9 @@ class XoopsPreloadTest extends TestCase
     public function testMissingCacheEntryIsReadFromTheDatabaseForThisRequestOnly(): void
     {
         $this->withoutActiveModulesEntry(function (): void {
-            $probe = new ActiveModulesReadProbe(['nosuchmodule_a', 'nosuchmodule_b']);
+            $probe = new ActiveModulesReadProbe([]);
             $this->assertSame(1, $probe->reads);
+            $this->assertTrue($probe->hasActiveModuleList());
             $this->assertFalse(\XoopsCache::read('system_modules_active'));
         });
     }
@@ -513,9 +509,10 @@ class XoopsPreloadTest extends TestCase
     public function testCacheHitDoesNotReadTheDatabase(): void
     {
         $this->withoutActiveModulesEntry(function (): void {
-            \XoopsCache::write('system_modules_active', ['nosuchmodule_c']);
+            \XoopsCache::write('system_modules_active', ['profile']);
             $probe = new ActiveModulesReadProbe(['unused']);
             $this->assertSame(0, $probe->reads);
+            $this->assertSame('ProfileCorePreload', $probe->_events['coreuserstart'][0]['class_name']);
         });
     }
 
@@ -532,10 +529,8 @@ class XoopsPreloadTest extends TestCase
     }
 
     /**
-     * A database that cannot be reached yields an empty list without printing anything,
-     * and hands back the caller's error handler and mysqli report mode; also with a
-     * persistent host where persistent connections are off, where mysqli warns in
-     * spite of strict reporting. Each case runs in its own process with display_errors on.
+     * An unavailable database yields a distinct failure without printing anything,
+     * and hands back the caller's error handler and mysqli report mode. Each case runs in its own process with display_errors on.
      *
      * @return array<string, array{0: array<string, int|string>}>
      */
@@ -551,7 +546,7 @@ class XoopsPreloadTest extends TestCase
      * @param array<string, int|string> $spec
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('unreachableDatabaseProvider')]
-    public function testUnreachableDatabaseYieldsEmptyListQuietly(array $spec): void
+    public function testUnreachableDatabaseReturnsFailureQuietly(array $spec): void
     {
         if (!extension_loaded('mysqli')) {
             $this->markTestSkipped('mysqli is not loaded');
@@ -563,7 +558,7 @@ class XoopsPreloadTest extends TestCase
         $output = (string) shell_exec($command . ' 2>&1');
 
         $this->assertSame(
-            json_encode(['modules' => [], 'reportMode' => MYSQLI_REPORT_OFF, 'handlerRestored' => true]) . "\n",
+            json_encode(['modules' => null, 'reportMode' => MYSQLI_REPORT_OFF, 'handlerRestored' => true]) . "\n",
             $output
         );
     }
@@ -601,7 +596,6 @@ class XoopsPreloadTest extends TestCase
         $instance = XoopsPreload::getInstance();
         $ref  = new ReflectionClass($instance);
         $prop = $ref->getProperty('_events');
-        $prop->setAccessible(true);
         $events = $prop->getValue($instance);
 
         $events[$normalizedEventName][] = [

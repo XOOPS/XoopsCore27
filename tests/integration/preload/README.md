@@ -35,5 +35,9 @@ module is activated, which also empties the site's cache folder.
   The second request still gives the same events in the same order, so its
   list came from the entry the first request restored.
 
-The start event is the one that matters: Protector runs its first checks
-there, and its later checks expect them to have run.
+- With the cache empty, the test makes the modules table unavailable, then
+  separately holds a write lock on it. Both requests return HTTP 503 without
+  delivering startup events.
+- With Protector active and the cache empty again, a request to the advisory
+  route verifies that the precheck ran before the database layer, the
+  postcheck ran, and the database factory selected Protector's wrapper.

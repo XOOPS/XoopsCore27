@@ -26,6 +26,7 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 
 XoopsLoad::load('XoopsLists');
 XoopsLoad::load('XoopsCache');
+require_once XOOPS_ROOT_PATH . '/class/pathguard.php';
 
 /**
  * Class for handling events
@@ -47,6 +48,8 @@ class XoopsPreload
      * @var array $_events array containing the events that are being observed
      */
     public $_events = [];
+
+    private bool $activeModuleListAvailable = true;
 
     /**
      * Constructor
@@ -90,98 +93,114 @@ class XoopsPreload
             // as before, so an older read never replaces a list an administrator just saved.
             $modules_list = $this->readActiveModules();
         }
-        if ($modules_list) {
-            $i = 0;
-            foreach ($modules_list as $module) {
-                if (is_dir($dir = XOOPS_ROOT_PATH . "/modules/{$module}/preloads/")) {
-                    $file_list = XoopsLists::getFileListAsArray($dir);
-                    foreach ($file_list as $file) {
-                        if (preg_match('/(\.php)$/i', $file)) {
-                            $file = substr($file, 0, -4);
-                            if ('index' !== $file) {
-                                $this->_preloads[$i]['module'] = $module;
-                                $this->_preloads[$i]['file'] = $file;
-                                ++$i;
-                            }
-                        }
-                    }
+        $this->activeModuleListAvailable = $modules_list !== null;
+        $this->_preloads = [];
+        foreach ($modules_list ?? [] as $module) {
+            $dir = $this->preloadDirectory($module);
+            if ($dir === false) {
+                continue;
+            }
+            foreach (XoopsLists::getFileListAsArray($dir) as $file) {
+                if (str_ends_with(strtolower($file), '.php') && $file !== 'index.php') {
+                    $this->_preloads[] = ['module' => $module, 'file' => substr($file, 0, -4)];
                 }
             }
         }
     }
 
     /**
-     * The directory names of the active modules, read from the database
+     * Whether startup resolved an active module list, which may legitimately be empty.
      *
-     * The same list, in the same order (weight, then mid), as xoops_setActiveModules().
-     * It runs before the database layer is loaded, so it opens a short mysqli connection
-     * of its own with a fixed query: loading XoopsDatabase here would make Protector's
-     * precheck behave as if it ran after the connection. It connects as
-     * XoopsMySQLDatabase::connect() does (persistent when XOOPS_DB_PCONNECT is 1, the
-     * configured charset), so it reuses the same pooled connection.
-     *
-     * @return string[] empty when the database settings are missing or the read fails
+     * @return bool
+     * @throws void
      */
-    protected function readActiveModules(): array
+    public function hasActiveModuleList(): bool
+    {
+        return $this->activeModuleListAvailable;
+    }
+
+    private function preloadDirectory(mixed $module): string|false
+    {
+        // Use the same single-directory-name rule as the module installer.
+        if (!is_string($module) || preg_match('/\A(?!\.)[\p{L}\p{N}\p{M}._-]+\z/u', $module) !== 1) {
+            return false;
+        }
+
+        $moduleRoot = PathGuard::resolveDir(XOOPS_ROOT_PATH . '/modules', $module);
+        if ($moduleRoot === false) {
+            return false;
+        }
+
+        $preloadRoot = PathGuard::resolveDir($moduleRoot, 'preloads');
+        return $preloadRoot === $moduleRoot ? false : $preloadRoot;
+    }
+
+    /**
+     * Read active modules in the same order as xoops_setActiveModules().
+     * Protector needs the list before the normal database layer starts.
+     *
+     * @return list<string>|null Null on failure, including a failed row read.
+     */
+    protected function readActiveModules(): ?array
     {
         foreach (['XOOPS_DB_HOST', 'XOOPS_DB_USER', 'XOOPS_DB_PASS', 'XOOPS_DB_NAME', 'XOOPS_DB_PREFIX'] as $setting) {
             if (!defined($setting)) {
-                return [];
+                return null;
             }
         }
-        if (!extension_loaded('mysqli')) {
-            return [];
+        if (!extension_loaded('mysqli') || !defined('MYSQLI_OPT_READ_TIMEOUT')
+            || preg_match('/\A[A-Za-z0-9_]*\z/', XOOPS_DB_PREFIX) !== 1) {
+            return null;
         }
-        $reportMode = null;
+
+        $reportMode = (new mysqli_driver())->report_mode;
         $connection = null;
-        $modules    = [];
-        // Nothing may be printed: the XOOPS error handler does not exist yet. Failures
-        // become exceptions, and the warnings mysqli raises in spite of that (a persistent
-        // host where persistent connections are off) are dropped for this read only.
+        // This read runs before XOOPS sets up its error handler.
         set_error_handler(static fn (): bool => true);
         try {
-            $reportMode = (new mysqli_driver())->report_mode;
             mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-            $link = mysqli_init();
-            if (false !== $link) {
-                $link->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
-                $host = (defined('XOOPS_DB_PCONNECT') && 1 == XOOPS_DB_PCONNECT ? 'p:' : '') . XOOPS_DB_HOST;
-                $link->real_connect($host, XOOPS_DB_USER, XOOPS_DB_PASS, XOOPS_DB_NAME);
-                $connection = $link;
-                if (defined('XOOPS_DB_CHARSET') && '' !== XOOPS_DB_CHARSET) {
-                    $connection->set_charset(XOOPS_DB_CHARSET);
-                }
-                $result     = $connection->query(
-                    'SELECT `dirname` FROM `' . XOOPS_DB_PREFIX . '_modules` WHERE `isactive` = 1 ORDER BY `weight` ASC, `mid` ASC'
-                );
-                if ($result instanceof mysqli_result) {
-                    while (null !== ($row = $result->fetch_row())) {
-                        if (is_string($row[0] ?? null) && '' !== $row[0]) {
-                            $modules[] = $row[0];
-                        }
-                    }
-                    $result->free();
+            $connection = mysqli_init();
+            $host = str_starts_with(XOOPS_DB_HOST, 'p:') ? substr(XOOPS_DB_HOST, 2) : XOOPS_DB_HOST;
+            // A dedicated, nonpersistent connection keeps the read timeout
+            // out of the application's database connection.
+            if ($connection === false
+                || !$connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5)
+                || !$connection->options(MYSQLI_OPT_READ_TIMEOUT, 5)
+                || !$connection->real_connect($host, XOOPS_DB_USER, XOOPS_DB_PASS, XOOPS_DB_NAME)) {
+                return null;
+            }
+            if (defined('XOOPS_DB_CHARSET') && XOOPS_DB_CHARSET !== '' && !$connection->set_charset(XOOPS_DB_CHARSET)) {
+                return null;
+            }
+
+            $result = $connection->query(
+                'SELECT `dirname` FROM `' . XOOPS_DB_PREFIX . '_modules` WHERE `isactive` = 1 ORDER BY `weight` ASC, `mid` ASC'
+            );
+            if (!($result instanceof mysqli_result)) {
+                return null;
+            }
+
+            $modules = [];
+            while (is_array($row = $result->fetch_row())) {
+                if (is_string($row[0] ?? null) && $row[0] !== '') {
+                    $modules[] = $row[0];
                 }
             }
+
+            return $row === null ? $modules : null;
         } catch (\Throwable) {
-            // Unreachable server, missing table (installer), refused login: run without
-            // module preloads, as before; the main connection reports the real failure.
-            $modules = [];
+            return null;
         } finally {
-            if (null !== $connection) {
+            if ($connection instanceof mysqli) {
                 try {
                     $connection->close();
                 } catch (\Throwable) {
-                    // The list is already read; a failed close changes nothing.
+                    // A failed close does not change the read result.
                 }
             }
-            if (null !== $reportMode) {
-                mysqli_report($reportMode);
-            }
+            mysqli_report($reportMode);
             restore_error_handler();
         }
-
-        return $modules;
     }
 
     /**
@@ -192,7 +211,13 @@ class XoopsPreload
     public function setEvents()
     {
         foreach ($this->_preloads as $preload) {
-            include_once XOOPS_ROOT_PATH . '/modules/' . $preload['module'] . '/preloads/' . $preload['file'] . '.php';
+            $dir = $this->preloadDirectory($preload['module']);
+            $path = $dir === false ? false : PathGuard::resolveFile($dir, $preload['file'] . '.php', ['php']);
+            if ($path === false) {
+                continue;
+            }
+
+            include_once $path;
             $class_name = ucfirst($preload['module']) . ucfirst($preload['file']) . 'Preload';
             if (!class_exists($class_name)) {
                 continue;

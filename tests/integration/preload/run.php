@@ -148,6 +148,51 @@ try {
     $db->execute_query("UPDATE `{$site->prefix}_modules` SET weight = 9 WHERE dirname = 'probea'");
     preloadCheckRequest($site, 'warm cache');
     echo "PASS: the next request takes the module list from the restored cache entry and delivers the same events in the same order\n";
+
+    $site->setModuleActive('profile', true);
+    $modulesTable = $site->prefix . '_modules';
+    $db->query("RENAME TABLE `{$modulesTable}` TO `{$modulesTable}_offline`");
+    try {
+        $jar = [];
+        $page = $site->request('/user.php', $jar, expectedServerError: 503);
+        preloadCheck(503 === $page['status'], "Unavailable module discovery returned {$page['status']} instead of 503");
+        preloadCheck([] === preloadTakeLog($site), 'Startup events ran after module discovery failed');
+    } finally {
+        $db->query("RENAME TABLE `{$modulesTable}_offline` TO `{$modulesTable}`");
+    }
+    echo "PASS: unavailable module discovery stops startup with HTTP 503\n";
+
+    $db->query("LOCK TABLES `{$modulesTable}` WRITE");
+    try {
+        $page = $site->request('/user.php', $jar, expectedServerError: 503);
+        preloadCheck(503 === $page['status'], "Blocked module discovery returned {$page['status']} instead of 503");
+        preloadCheck([] === preloadTakeLog($site), 'Startup events ran after module discovery timed out');
+    } finally {
+        $db->query('UNLOCK TABLES');
+    }
+    echo "PASS: a blocked module read times out before application startup\n";
+
+    $db->query("INSERT INTO `{$modulesTable}` (mid,name,version,last_update,weight,isactive,dirname,hasmain,hasadmin,hassearch,hasconfig,hascomments,hasnotification)
+        VALUES (3,'Protector',100,0,0,1,'protector',0,0,0,0,0,0)");
+    $site->setModuleActive('protector', true);
+    preloadCheck(!preloadCacheEntryExists($site), 'Protector request must start with a cold cache');
+    // The advisory route asks Protector to select its database wrapper on benign input.
+    // Use a fixture endpoint to report startup state without running the admin page.
+    $probe = <<<'PHP'
+<?php
+require dirname(__DIR__, 3) . '/mainfile.php';
+echo json_encode([
+    defined('PROTECTOR_PRECHECK_INCLUDED'),
+    defined('PROTECTOR_POSTCHECK_INCLUDED'),
+    XoopsDatabaseFactory::getDatabaseConnection() instanceof ProtectorMySQLDatabase,
+]);
+PHP;
+    preloadCheck(file_put_contents($site->docroot . '/modules/protector/admin/index.php', $probe) !== false, 'Cannot write Protector fixture endpoint');
+    $jar = [];
+    $page = $site->request('/modules/protector/admin/index.php?page=advisory', $jar);
+    preloadCheck($page['status'] === 200 && $page['body'] === '[true,true,true]', 'Cold-cache Protector checks or database wrapper missing: ' . substr($page['body'], 0, 500));
+    preloadCheck([] === ($problems = $site->newProblems()), "Protector request logged problems:\n" . implode("\n", $problems));
+    echo "PASS: cold-cache Protector runs both checks and selects its database wrapper\n";
 } catch (Throwable $e) {
     $status = 1;
     fwrite(STDERR, $e->getMessage() . "\n");

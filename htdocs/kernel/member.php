@@ -834,7 +834,7 @@ class XoopsMemberHandler
             $fieldName  = 'level';
             $fieldValue = $level;
             $activating = 0 !== $level;
-            $changing = new CriteriaCompo(new Criteria('level', (string) $fieldValue, '<>'));
+            $changing = new CriteriaCompo(new Criteria('level', $level, '<>'));
             if ($criteria instanceof CriteriaElement) {
                 $changing->add($criteria);
             }
@@ -895,7 +895,7 @@ class XoopsMemberHandler
         foreach ($byLevel as $listed => $uids) {
             foreach (array_chunk($uids, self::LEVEL_BATCH) as $batch) {
                 $still = new CriteriaCompo(new Criteria('uid', $batch, 'IN'));
-                $still->add(new Criteria('level', (string) $listed));
+                $still->add(new Criteria('level', $listed));
                 if ($criteria instanceof CriteriaElement) {
                     $still->add($criteria);
                 }

@@ -192,11 +192,13 @@ final class InstalledSite
      * @param array<string,string> $jar     the client's cookies, updated in place
      * @param array|string|null    $post    an array is a form post, a string a raw XML body
      *
+     * @param int|null $expectedServerError Exact 5xx status allowed by the test.
+     *
      * @return array{status:int, headers:string, body:string, location:?string, cookies:list<array{name:string, value:string, deleted:bool, expires:?int, path:string, line:string}>}
      *
-     * @throws RuntimeException when the request fails or the server answers 5xx
+     * @throws RuntimeException when the request fails or the server returns an unexpected 5xx
      */
-    public function request(string $path, array &$jar, array|string|null $post = null): array
+    public function request(string $path, array &$jar, array|string|null $post = null, ?int $expectedServerError = null): array
     {
         $headers = ['Connection: close', 'Referer: ' . $this->url . '/user.php'];
         if ($jar !== []) {
@@ -244,7 +246,7 @@ final class InstalledSite
                 $jar[$match[1]] = $match[2];
             }
         }
-        self::check($status < 500, 'HTTP server error: ' . strip_tags(substr($body, 0, 1000)));
+        self::check($status < 500 || $status === $expectedServerError, 'HTTP ' . $status . ' server error: ' . strip_tags(substr($body, 0, 1000)));
 
         return ['status' => $status, 'headers' => implode("\n", $lines), 'body' => $body, 'location' => $location, 'cookies' => $cookies];
     }

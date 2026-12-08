@@ -933,7 +933,18 @@ class XoopsTestDatabasePreload extends XoopsPreloadItem
 }
 
 // Inject our preload event into the XoopsPreload event registry via reflection
-$preloadInstance = XoopsPreload::getInstance();
+$savedActiveModules = XoopsCache::read('system_modules_active');
+XoopsCache::write('system_modules_active', ['test-bootstrap']);
+try {
+    $preloadInstance = XoopsPreload::getInstance();
+} finally {
+    if ($savedActiveModules === false) {
+        XoopsCache::delete('system_modules_active');
+    } else {
+        XoopsCache::write('system_modules_active', $savedActiveModules);
+    }
+}
+unset($savedActiveModules);
 $ref = new ReflectionClass($preloadInstance);
 $prop = $ref->getProperty('_events');
 // The setAccessible() call that used to be here is gone: it has done nothing since PHP 8.1,

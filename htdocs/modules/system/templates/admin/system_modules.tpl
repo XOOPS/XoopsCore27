@@ -1,4 +1,20 @@
 <{include file="db:system_header.tpl"}>
+<{function name=systemModuleRelease release=null}>
+    <{if empty($release)}>
+        &mdash;
+    <{elseif $release.state == 'release'}>
+        <a class="<{if $release.newer}>red<{/if}>" href="<{$release.url|escape:'html'}>"><{$release.tag|escape:'html'}></a>
+        <{if $release.prerelease}><small><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_PRERELEASE}></small><{/if}>
+        <{if $release.newer}><br><strong class="red"><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NEWER}></strong><{/if}>
+    <{elseif $release.state == 'unavailable'}>
+        <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_UNAVAILABLE}>
+    <{elseif $release.state == 'no_release'}>
+        <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NONE}>
+    <{else}>
+        <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NOT_CHECKED}>
+    <{/if}>
+    <{if !empty($release.stale)}><br><small><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_STALE}></small><{/if}>
+<{/function}>
 <{if !empty($install_mods)}>
     <script type="text/javascript">
         IMG_ON = "<{xoAdminIcons 'success.png'}>";
@@ -18,12 +34,19 @@
         </div>
     </div>
     <div class="clear spacer"></div>
+    <form action="admin.php?fct=modulesadmin" method="post">
+        <{securityToken name='XOOPS_MODULE_RELEASES'}>
+        <button type="submit" class="xo-formbuttons" name="refresh_module_releases" value="1"><{$smarty.const._AM_SYSTEM_MODULES_CHECK_RELEASES}></button>
+        <{if $module_release_token_error}><p role="alert"><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_INVALID_TOKEN}></p><{/if}>
+    </form>
+    <div class="spacer"></div>
     <form action="admin.php" method="post" name="moduleadmin">
         <table id="xo-module-sort" class="outer" cellspacing="1">
             <thead>
             <tr class="txtcenter">
                 <th><{$smarty.const._AM_SYSTEM_MODULES_MODULE}></th>
                 <th><{$smarty.const._AM_SYSTEM_MODULES_VERSION}></th>
+                <th><{$smarty.const._AM_SYSTEM_MODULES_LATEST_RELEASE}></th>
                 <th><{$smarty.const._AM_SYSTEM_MODULES_LASTUP}></th>
                 <th><{$smarty.const._AM_SYSTEM_MODULES_ACTIVE}></th>
                 <th><{$smarty.const._AM_SYSTEM_MODULES_MENU}></th>
@@ -52,6 +75,7 @@
                                 <{$row.version}>
                             <{/if}>
                         </td>
+                        <td><{systemModuleRelease release=$row.release}></td>
                         <td><{$row.last_update}></td>
                         <td class="xo-modsimages"></td>
                         <td class="xo-modsimages"></td>
@@ -73,7 +97,7 @@
                 <{/if}>
             <{/foreach}>
             <tr class="head">
-                <td colspan="6"></td>
+                <td colspan="7"></td>
             </tr>
             </tbody>
             <tbody class="xo-module">
@@ -110,6 +134,7 @@
                                 <{$row.version}>
                             <{/if}>
                         </td>
+                        <td><{systemModuleRelease release=$row.release}></td>
                         <td><{$row.last_update}></td>
                         <td class="xo-modsimages">
                             <img id="loading_active<{$row.mid}>" src="images/spinner.gif" style="display:none;" alt="<{$smarty.const._AM_SYSTEM_LOADING}>"/>
@@ -151,7 +176,7 @@
             </tbody>
             <tbody>
             <tr class="head">
-                <td colspan="6"></td>
+                <td colspan="7"></td>
             </tr>
             <{foreach item=row from=$install_mods|default:null}>
                 <{if isset($row.dirname) && $row.dirname != 'system' && !$row.hasmain}>
@@ -178,6 +203,7 @@
                                 <{$row.version}>
                             <{/if}>
                         </td>
+                        <td><{systemModuleRelease release=$row.release}></td>
                         <td><{$row.last_update}></td>
                         <td class="xo-modsimages"><img id="loading_mid<{$row.mid}>" src="images/spinner.gif" style="display:none;"
                                                        title="<{$smarty.const._AM_SYSTEM_LOADING}>" alt="<{$smarty.const._AM_SYSTEM_LOADING}>"/><img
@@ -207,7 +233,7 @@
             </tbody>
             <tfoot>
             <tr class="txtcenter foot">
-                <td colspan="6">
+                <td colspan="7">
                     <input type="hidden" name="fct" value="modulesadmin"/>
                     <input type="hidden" name="op" value="confirm"/>
                     <input class="xo-formbuttons" type="submit" name="submit" value="<{$smarty.const._AM_SYSTEM_MODULES_SUBMIT}>"/>

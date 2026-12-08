@@ -50,9 +50,11 @@ final class SystemModuleReleases
         }
 
         $installed = self::normalizeVersion((string) $module->getVar('version', 'n'));
-        $local = self::normalizeVersion((string) $module->getInfo('version'));
-        if (null !== $installed && $installed === $local && !str_contains($installed, '-')) {
-            $installed = self::normalizeVersion($local . '-' . $module->getInfo('module_status')) ?? $installed;
+        $manifestVersion = $module->getInfo('version');
+        $local = is_scalar($manifestVersion) ? self::normalizeVersion((string) $manifestVersion) : null;
+        $status = $module->getInfo('module_status');
+        if (is_string($status) && null !== $installed && $installed === $local && !str_contains($installed, '-')) {
+            $installed = self::normalizeVersion($local . '-' . $status) ?? $installed;
         }
 
         $directory = XOOPS_VAR_PATH . '/caches/module_releases';

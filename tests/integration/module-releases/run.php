@@ -114,6 +114,18 @@ try {
         throw new RuntimeException('A failed refresh did not preserve and mark the previous published release.');
     }
 
+    $module->setInfo('module_status', ['Beta 7']);
+    set_error_handler(static function (int $severity, string $message): bool {
+        throw new ErrorException($message, 0, $severity);
+    }, E_WARNING);
+    try {
+        if ('5.00_FINAL' !== (SystemModuleReleases::forModule($module)['tag'] ?? null)) {
+            throw new RuntimeException('A non-string module status changed release channels.');
+        }
+    } finally {
+        restore_error_handler();
+    }
+
     $module->setVar('version', '4.99.0');
     $result = SystemModuleReleases::forModule($module);
     if ('5.00_FINAL' !== ($result['tag'] ?? null) || true !== ($result['newer'] ?? null)) {

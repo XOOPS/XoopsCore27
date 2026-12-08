@@ -152,6 +152,17 @@ try {
     echo "PASS: the next request takes the module list from the restored cache entry and delivers the same events in the same order\n";
 
     $site->setModuleActive('profile', true);
+    $outputProbe = <<<'PHP'
+<?php
+while (ob_get_level() > 0) {
+    ob_end_flush();
+}
+echo "Fixture output\n";
+flush();
+require __DIR__ . '/mainfile.php';
+echo "Unexpected startup\n";
+PHP;
+    preloadCheck(false !== file_put_contents($site->docroot . '/preload-output.php', $outputProbe), 'Cannot write the output fixture');
     $modulesTable = $site->prefix . '_modules';
     $db->query("RENAME TABLE `{$modulesTable}` TO `{$modulesTable}_offline`");
     try {
@@ -159,6 +170,11 @@ try {
         $page = $site->request('/user.php', $jar, expectedServerError: 503);
         preloadCheck(503 === $page['status'], "Unavailable module discovery returned {$page['status']} instead of 503");
         preloadCheck([] === preloadTakeLog($site), 'Startup events ran after module discovery failed');
+
+        $page = $site->request('/preload-output.php', $jar);
+        preloadCheck($page['body'] === "Fixture output\nService temporarily unavailable.", 'Startup continued after module discovery failed with headers already sent');
+        $problems = $site->newProblems();
+        preloadCheck($problems === [], "Unavailable module discovery logged problems:\n" . implode("\n", $problems));
     } finally {
         $db->query("RENAME TABLE `{$modulesTable}_offline` TO `{$modulesTable}`");
     }
@@ -176,6 +192,8 @@ try {
 
     $db->query("INSERT INTO `{$modulesTable}` (mid,name,version,last_update,weight,isactive,dirname,hasmain,hasadmin,hassearch,hasconfig,hascomments,hasnotification)
         VALUES (3,'Protector',100,0,0,1,'protector',0,0,0,0,0,0)");
+    $indexStub = "<?php file_put_contents(XOOPS_VAR_PATH . '/preload-probe.log', 'index stub included' . PHP_EOL, FILE_APPEND);";
+    preloadCheck(false !== file_put_contents($site->docroot . '/modules/probec/preloads/INDEX.PHP', $indexStub), 'Cannot write the preload index stub');
     $site->setModuleActive('protector', true);
     preloadCheck(!preloadCacheEntryExists($site), 'Protector request must start with a cold cache');
     // The advisory route asks Protector to select its database wrapper on benign input.
@@ -193,6 +211,7 @@ PHP;
     $jar = [];
     $page = $site->request('/modules/protector/admin/index.php?page=advisory', $jar);
     preloadCheck($page['status'] === 200 && $page['body'] === '[true,true,true]', 'Cold-cache Protector checks or database wrapper missing: ' . substr($page['body'], 0, 500));
+    preloadCheck(!in_array('index stub included', preloadTakeLog($site), true), 'A directory index stub was included');
     preloadCheck([] === ($problems = $site->newProblems()), "Protector request logged problems:\n" . implode("\n", $problems));
     echo "PASS: cold-cache Protector runs both checks and selects its database wrapper\n";
 } catch (Throwable $e) {

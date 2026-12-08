@@ -52,9 +52,11 @@ if (!headers_sent()) {
 XoopsLoad::load('preload');
 $xoopsPreload = XoopsPreload::getInstance();
 if (!defined('XOOPS_INSTALL') && PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg' && !$xoopsPreload->hasActiveModuleList()) {
-    http_response_code(503);
-    header('Cache-Control: no-store');
-    header('Content-Type: text/plain; charset=UTF-8');
+    if (!headers_sent()) {
+        http_response_code(503);
+        header('Cache-Control: no-store');
+        header('Content-Type: text/plain; charset=UTF-8');
+    }
     exit('Service temporarily unavailable.');
 }
 $xoopsPreload->triggerEvent('core.include.common.start');

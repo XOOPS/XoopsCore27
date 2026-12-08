@@ -39,7 +39,9 @@ cache folder.
 
 - With the cache empty, the test makes the modules table unavailable, then
   separately holds a write lock on it. Both requests return HTTP 503 without
-  delivering startup events.
+  delivering startup events. The test also verifies a request that already
+  sent output stops without PHP header warnings.
 - With Protector active and the cache empty again, a request to the advisory
   route verifies that the precheck ran before the database layer, the
-  postcheck ran, and the database factory selected Protector's wrapper.
+  postcheck ran, the database factory selected Protector's wrapper, and
+  preload discovery skipped an uppercase directory index stub.

@@ -11,22 +11,22 @@ use XoopsPreload;
 use XoopsPreloadItem;
 
 /**
- * XoopsPreload whose database read is replaced by a fixed list, counting the reads.
+ * XoopsPreload whose database read returns a fixture result and counts the reads.
  */
 final class ActiveModulesReadProbe extends XoopsPreload
 {
     public int $reads = 0;
 
     /**
-     * @param string[] $databaseList what the database read returns
+     * @param array|null $databaseList what the database read returns
      * @throws void
      */
-    public function __construct(private readonly array $databaseList)
+    public function __construct(private readonly ?array $databaseList)
     {
         parent::__construct();
     }
 
-    protected function readActiveModules(): array
+    protected function readActiveModules(): ?array
     {
         ++$this->reads;
 
@@ -503,6 +503,16 @@ class XoopsPreloadTest extends TestCase
         });
     }
 
+    public function testFailedDiscoveryLeavesNoPreloads(): void
+    {
+        $this->withoutActiveModulesEntry(function (): void {
+            $probe = new ActiveModulesReadProbe(null);
+            $this->assertSame(1, $probe->reads);
+            $this->assertFalse($probe->hasActiveModuleList());
+            $this->assertSame([], $probe->_preloads);
+        });
+    }
+
     /**
      * An existing entry is used as it is, without reading the database.
      */
@@ -522,7 +532,7 @@ class XoopsPreloadTest extends TestCase
     public function testDatabaseListRegistersPreloadsInItsOrder(): void
     {
         $this->withoutActiveModulesEntry(function (): void {
-            $probe   = new ActiveModulesReadProbe(['profile', 'nosuchmodule_d', 'pm']);
+            $probe   = new ActiveModulesReadProbe(['profile', '.', 'not a module', 123, 'pm']);
             $modules = array_values(array_unique(array_column($probe->_preloads, 'module')));
             $this->assertSame(['profile', 'pm'], $modules);
         });
@@ -538,7 +548,7 @@ class XoopsPreloadTest extends TestCase
     {
         return [
             'closed port'                         => [['host' => '127.0.0.1:1', 'pconnect' => 0]],
-            'persistent, persistent switched off' => [['host' => '127.0.0.1:1', 'pconnect' => 1]],
+            'persistent host prefix, persistence disabled' => [['host' => 'p:127.0.0.1:1', 'pconnect' => 1]],
         ];
     }
 

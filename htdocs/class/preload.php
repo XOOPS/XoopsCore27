@@ -105,7 +105,7 @@ class XoopsPreload
                     continue;
                 }
                 $stem = substr($file, 0, -4);
-                if ($stem !== 'index') {
+                if (strtolower($stem) !== 'index') {
                     $this->_preloads[] = ['module' => $module, 'file' => $stem, 'filename' => $file];
                 }
             }

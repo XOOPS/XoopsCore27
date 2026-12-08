@@ -51,17 +51,31 @@ try {
         throw new RuntimeException('An empty cache should show that the release has not been checked.');
     }
 
-    $cacheKey = 'system_module_releases_' . hash('sha256', 'XoopsModules25x/newbb');
-    // Seed a successful GitHub result without making a network request.
-    (new ReflectionMethod(SystemModuleReleases::class, 'writeCache'))->invoke(null, $cacheKey, [
-        ['tag' => '5.1.0-Beta.6', 'prerelease' => true],
-        ['tag' => '5.00_FINAL', 'prerelease' => false],
-    ]);
-    $result = SystemModuleReleases::forModule($module);
+    $beta = [
+        'tag_name' => '5.1.0-Beta.6', 'prerelease' => true,
+        'draft' => false, 'published_at' => '2024-10-01T00:00:00Z',
+    ];
+    $stable = [
+        'tag_name' => '5.00_FINAL', 'prerelease' => false,
+        'draft' => false, 'published_at' => '2024-09-01T00:00:00Z',
+    ];
+    $urls = [];
+    $result = SystemModuleReleases::forModule($module, true, static function (string $url) use ($beta, $stable, &$urls) {
+        $urls[] = $url;
+
+        return ['status' => 200, 'body' => json_encode(
+            str_ends_with($url, '/latest') ? $stable : array_fill(0, 30, $beta),
+            JSON_THROW_ON_ERROR,
+        )];
+    });
+    if (count($urls) !== 2 || !str_ends_with($urls[1], '/latest')) {
+        throw new RuntimeException('The stable release outside the first page was never requested.');
+    }
     if ('5.1.0-Beta.6' !== ($result['tag'] ?? null) || true === ($result['newer'] ?? null)) {
         throw new RuntimeException('A published beta should be shown behind the locally installed RC.');
     }
 
+    XoopsLoad::load('XoopsCache');
     // Some modules use this maintenance operation when leaving their admin pages.
     $maintenance = (new ReflectionClass(SystemMaintenance::class))->newInstanceWithoutConstructor();
     if (!XoopsCache::write('ordinary_fixture', 'cached', 60) || !$maintenance->CleanCache([3])
@@ -70,6 +84,34 @@ try {
     }
     if ($result !== SystemModuleReleases::forModule($module)) {
         throw new RuntimeException('The GitHub release was lost when the ordinary cache was cleared.');
+    }
+
+    $module->setInfo('module_status', 'Beta 7');
+    if ($result !== SystemModuleReleases::forModule($module)) {
+        throw new RuntimeException('The space-separated Beta 7 status should still use prereleases.');
+    }
+
+    $result = SystemModuleReleases::forModule($module, true, static function () use ($module, $result, $beta, $stable) {
+        $calls = 0;
+        $snapshot = SystemModuleReleases::forModule($module, true, static function () use (&$calls) {
+            ++$calls;
+
+            return ['status' => 503, 'body' => ''];
+        });
+        if (0 !== $calls || $result !== $snapshot) {
+            throw new RuntimeException('An overlapping refresh interrupted the current refresh.');
+        }
+
+        return ['status' => 200, 'body' => json_encode([$stable, $beta], JSON_THROW_ON_ERROR)];
+    });
+    if ('5.1.0-Beta.6' !== ($result['tag'] ?? null) || ($result['stale'] ?? false)) {
+        throw new RuntimeException('The active refresh did not finish normally.');
+    }
+
+    $failed = SystemModuleReleases::forModule($module, true, static fn (): array => ['status' => 503, 'body' => '']);
+    if ('5.1.0-Beta.6' !== ($failed['tag'] ?? null) || true !== ($failed['stale'] ?? null)
+        || $failed !== SystemModuleReleases::forModule($module)) {
+        throw new RuntimeException('A failed refresh did not preserve and mark the previous published release.');
     }
 
     $module->setVar('version', '4.99.0');

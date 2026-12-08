@@ -15,8 +15,13 @@
                                 <{if $module_github_release.newer}><strong class="text-warning"><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NEWER}></strong><{/if}>
                             <{elseif $module_github_release.state == 'no_release'}>
                                 <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NONE}>
+                            <{elseif $module_github_release.state == 'unavailable'}>
+                                <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_UNAVAILABLE}>
                             <{else}>
                                 <{$smarty.const._AM_SYSTEM_MODULES_RELEASE_NOT_CHECKED}>
+                            <{/if}>
+                            <{if !empty($module_github_release.stale)}>
+                                <small><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_STALE}></small>
                             <{/if}>
                         </span>
                     <{/if}>

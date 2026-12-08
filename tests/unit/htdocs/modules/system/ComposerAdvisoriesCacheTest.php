@@ -20,6 +20,7 @@ declare(strict_types=1);
 namespace modulessystem;
 
 use ComposerAdvisories;
+use ComposerUpdates;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -310,6 +311,12 @@ final class ComposerAdvisoriesCacheTest extends TestCase
 
         \ComposerInfo::getComposerInfo($template, $this->answering($answer));
 
+        $installed = json_decode((string) file_get_contents(XOOPS_TRUST_PATH . '/vendor/composer/installed.json'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(
+            array_column($installed['packages'], 'version', 'name'),
+            array_column($assigned['composerPackages'], 'version', 'name')
+        );
+
         $marked = [];
         foreach ($assigned['composerPackages'] as $package) {
             $this->assertIsArray($package['advisories'], $package['name']);
@@ -320,8 +327,138 @@ final class ComposerAdvisoriesCacheTest extends TestCase
         $this->assertSame(['smarty/smarty' => 'CVE-2026-00010'], $marked);
         $this->assertTrue($assigned['composerAdvisoriesAvailable']);
         $this->assertSame(1, $assigned['composerAdvisoriesAffected']);
+        $this->assertNull($assigned['composerReleaseCheck']);
         $this->assertCount(1, $this->requests);
         $this->assertStringNotContainsString('version', $this->requests[0]);
+    }
+
+    #[Test]
+    public function releaseUpdatesStayOnTheInstalledLineAndAreCached(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+
+        $packages = [['name' => 'smarty/smarty', 'version' => 'v4.6.0']];
+        $this->assertNull(ComposerUpdates::cached($packages));
+        $answer = json_encode(['packages' => ['smarty/smarty' => [
+            ['version' => 'v5.9.1'],
+            ['version' => 'v4.7.0-RC1'],
+            ['version' => 'v4.6.1'],
+            ['version' => 'v4.6.0'],
+        ]]]);
+        $result = ['complete' => true, 'updates' => ['smarty/smarty' => 'v4.6.1']];
+
+        $this->assertSame($result, ComposerUpdates::refresh($packages, $this->answering($answer)));
+        $this->assertSame($result, ComposerUpdates::cached($packages));
+        $this->assertSame($result, ComposerUpdates::refresh($packages, $this->answering(false)));
+        $this->assertSame(['https://repo.packagist.org/p2/smarty/smarty.json'], $this->requests);
+        $this->assertNull(ComposerUpdates::cached([['name' => 'smarty/smarty', 'version' => 'v4.6.1']]));
+    }
+
+    #[Test]
+    public function aReleaseCheckCanReportPartialResults(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/early', 'version' => '0.4.1'],
+            ['name' => 'acme/missing', 'version' => 'v2.0.0'],
+        ];
+        $answer = json_encode(['packages' => [
+            'acme/early' => [['version' => '0.5.0'], ['version' => '0.4.2']],
+            'acme/missing' => [['unexpected' => true]],
+        ]]);
+
+        $result = ComposerUpdates::refresh($packages, $this->answering($answer));
+
+        $this->assertSame(['complete' => false, 'updates' => ['acme/early' => '0.4.2']], $result);
+        $this->assertCount(2, $this->requests);
+    }
+
+    #[Test]
+    public function aPartialCheckReusesSuccessfulChecksAndContinuesWithPendingPackages(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/checked', 'version' => '1.0.0'],
+            ['name' => 'acme/unavailable', 'version' => '1.0.0'],
+        ];
+        ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/checked":[{"version":"1.0.1"}]}}'));
+        $packages[] = ['name' => 'acme/pending', 'version' => '1.0.0'];
+        $this->requests = [];
+
+        $result = ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/pending":[]}}'));
+
+        $this->assertSame(['complete' => false, 'updates' => ['acme/checked' => '1.0.1']], $result);
+        $this->assertSame(['https://repo.packagist.org/p2/acme/pending.json'], $this->requests);
+    }
+
+    #[Test]
+    public function aFailedCheckKeepsAConcurrentSuccessfulResult(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [['name' => 'acme/one', 'version' => '1.0.0']];
+        $result = ComposerUpdates::refresh($packages, function () use ($packages): false {
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/one":[{"version":"1.0.1"}]}}'));
+
+            return false;
+        });
+
+        $expected = ['complete' => true, 'updates' => ['acme/one' => '1.0.1']];
+        $this->assertSame($expected, $result);
+        $this->assertSame($expected, ComposerUpdates::cached($packages));
+    }
+
+    #[Test]
+    public function damagedCachedVersionsAreCheckedAgain(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [['name' => 'acme/one', 'version' => '1.0.0']];
+        $key = 'system_composer_release_' . hash('sha256', "acme/one\0" . '1.0.0');
+
+        $this->assertTrue(XoopsCache::write($key, ['version' => '1.0.1'], 60));
+        $this->assertNull(ComposerUpdates::cached($packages));
+        $this->assertTrue(XoopsCache::write($key, '2.0.0', 60));
+        $this->assertNull(ComposerUpdates::cached($packages));
+
+        $this->assertSame(
+            ['complete' => true, 'updates' => ['acme/one' => '1.0.1']],
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/one":[{"version":"1.0.1"}]}}'))
+        );
+    }
+
+    #[Test]
+    public function aBranchCannotBeReportedAsCheckedAgainstStableReleases(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/one', 'version' => 'dev-main'],
+            ['name' => 'acme/two', 'version' => '1.x-dev'],
+        ];
+
+        $this->assertSame(
+            ['complete' => false, 'updates' => []],
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{}}'))
+        );
+        $this->assertSame([], $this->requests);
+    }
+
+    #[Test]
+    public function aFetchErrorLeavesOtherPackagesChecked(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/unavailable', 'version' => '1.0.0'],
+            ['name' => 'acme/checked', 'version' => '1.0.0'],
+        ];
+
+        $result = ComposerUpdates::refresh($packages, static function (string $url): string {
+            if (str_contains($url, '/unavailable.json')) {
+                throw new \TypeError('Example fetch error');
+            }
+
+            return '{"packages":{"acme/checked":[{"version":"1.0.1"}]}}';
+        });
+
+        $this->assertSame(['complete' => false, 'updates' => ['acme/checked' => '1.0.1']], $result);
     }
 
     /**
@@ -332,7 +469,7 @@ final class ComposerAdvisoriesCacheTest extends TestCase
      *
      * @return string
      */
-    private function renderPanel(string $file, array $variables): string
+    private function renderPanel(string $file, array $variables, bool $loadComposerLanguage = true): string
     {
         // what the template class reads when it is built
         defined('_LANGCODE') || define('_LANGCODE', 'en');
@@ -344,14 +481,24 @@ final class ComposerAdvisoriesCacheTest extends TestCase
         $themes = XOOPS_ROOT_PATH . '/modules/system/themes';
         require_once $themes . '/transition/language/english/admin.php';
         require_once $themes . '/modern/language/english/main.php';
+        if ($loadComposerLanguage) {
+            require_once XOOPS_ROOT_PATH . '/modules/system/language/english/composer.php';
+        }
+        require_once XOOPS_ROOT_PATH . '/class/xoopsformloader.php';
+        $GLOBALS['xoopsSecurity'] = new class extends \XoopsSecurity {
+            public function getTokenHTML($name = 'XOOPS_TOKEN')
+            {
+                return (new \XoopsFormHiddenToken($name))->render();
+            }
+        };
 
         $source = (string) file_get_contents($themes . '/' . $file);
-        $found  = preg_match('/<\{foreach from=\$composerPackages.*?_COMPOSER_ADVISORIES_NONE\}>.*?<\{\/if\}>/s', $source, $part);
-        $this->assertSame(1, $found, 'package rows and status line of ' . $file);
+        $found  = preg_match('/<\{include file=\$composerPackagesTemplate[^}]+\}>/', $source, $part);
+        $this->assertSame(1, $found, 'Composer Packages panel in ' . $file);
 
         $template = new \XoopsTpl();
         $template->setCompileDir($this->cachePath);
-        $template->assign($variables);
+        $template->assign($variables + ['composerPackagesTemplate' => $themes . '/composer_packages.tpl']);
 
         return $template->fetch('string:' . $part[0]);
     }
@@ -370,13 +517,31 @@ final class ComposerAdvisoriesCacheTest extends TestCase
 
     #[Test]
     #[DataProvider('panelTemplates')]
+    public function thePanelHasWorkingLabelsAndAFormWithoutItsLanguageFileOrFooterToken(string $file): void
+    {
+        $html = $this->renderPanel($file, [
+            'composerAdvisoriesAvailable' => true,
+            'composerAdvisoriesAffected' => 0,
+            'composerPackages' => [['name' => 'acme/one', 'version' => '1.0.0', 'advisories' => []]],
+        ], false);
+
+        $this->assertStringContainsString('<th scope="col">Package</th>', $html);
+        $this->assertStringContainsString('<th scope="col">Installed</th>', $html);
+        $this->assertStringContainsString('<th scope="col">Newer version</th>', $html);
+        $this->assertStringContainsString('<form method="post" action="http://localhost/admin.php" data-composer-check>', $html);
+        $this->assertStringContainsString('name="XOOPS_COMPOSER_UPDATES_REQUEST"', $html);
+        $this->assertStringContainsString('<button type="submit">Check for newer versions</button>', $html);
+    }
+
+    #[Test]
+    #[DataProvider('panelTemplates')]
     public function thePanelPrintsAdvisoriesAsEscapedText(string $file): void
     {
         $html = $this->renderPanel($file, [
             'composerAdvisoriesAvailable' => true,
             'composerAdvisoriesAffected'  => 1,
             'composerPackages'            => [
-                ['name' => 'acme/<b>one</b>', 'version' => '1.0"x', 'advisories' => [
+                ['name' => 'acme/<b>one</b>', 'version' => '1.0"x', 'newer' => '1.1.0', 'advisories' => [
                     ['title' => 'Title "><script>alert(1)</script>', 'link' => 'https://example.org/a?x=1&y=2', 'cve' => 'CVE-2026-00011', 'severity' => 'high'],
                     ['title' => 'No link <i>and</i> no CVE', 'link' => '', 'cve' => '', 'severity' => ''],
                 ]],
@@ -389,6 +554,15 @@ final class ComposerAdvisoriesCacheTest extends TestCase
         $this->assertStringContainsString('>No link &lt;i&gt;and&lt;/i&gt; no CVE</span>', $html);
         $this->assertStringContainsString('acme/&lt;b&gt;one&lt;/b&gt;', $html);
         $this->assertStringContainsString('1.0&quot;x', $html);
+        $this->assertStringContainsString('<th scope="col">Newer version</th>', $html);
+        $this->assertStringContainsString('data-composer-package="acme/&lt;b&gt;one&lt;/b&gt;" class="has-update"', $html);
+        $this->assertStringContainsString('<td data-newer-version>1.1.0</td>', $html);
+        $this->assertMatchesRegularExpression(
+            '~<td>1\.0&quot;x</td>\s*<td data-newer-version>1\.1\.0</td>\s*</tr>\s*<tr class="composer-package-advisories">\s*<td colspan="3">~',
+            $html
+        );
+        $this->assertSame(1, substr_count($html, 'colspan="3"'));
+        $this->assertStringContainsString('data-composer-package="acme/two">', $html);
         $this->assertStringNotContainsString('<script>', $html);
         $this->assertStringNotContainsString('<i>', $html);
         $this->assertSame(1, substr_count($html, '<a '));

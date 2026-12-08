@@ -6,6 +6,8 @@ Below are language differences from one version to the next.
 ================================
 2026/11: Version 2.7.5 NOT RELEASED
 ================================
+/htdocs/modules/system/language/english/composer.php
+- added the Composer Packages column labels and release check messages in the new file.
 /upgrade/language/english/upd_2.7.4-to-2.7.5.php
 - added define('_XOOPS_UPGRADE_275_ASSET_NOT_REMOVED', 'Could not remove obsolete asset %s. Remove it manually or correct its directory permissions and retry.');
 - added define('_XOOPS_UPGRADE_275_ASSET_UNREADABLE', 'Could not inspect %s. Check file and directory permissions and retry.');

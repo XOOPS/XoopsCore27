@@ -149,38 +149,14 @@
             </div>
         </details>
 
-        <{if $composerPackages}>
+        <{if !empty($composerPackages)}>
         <details>
             <summary class="system-info-toggle">
                 <span class="chart-title"><{$smarty.const._MODERN_COMPOSER_PACKAGES}></span>
                 <span class="toggle-indicator">&#9654;</span>
             </summary>
             <div class="system-info-content">
-                <table class="info-table">
-                    <thead>
-                        <tr>
-                            <th><{$smarty.const._MODERN_PACKAGE}></th>
-                            <th><{$smarty.const._MODERN_VERSION}></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <{foreach from=$composerPackages item=package}>
-                        <tr>
-                            <td><{$package.name|escape:'html'}></td>
-                            <td><{$package.version|escape:'html'}>
-                                <{foreach from=$package.advisories item=advisory}>
-                                    <br><strong>&#9888; <{if $advisory.link}><a rel="external noopener noreferrer" target="_blank" href="<{$advisory.link|escape:'html'}>" title="<{$advisory.title|escape:'html'}>"><{$advisory.cve|default:$advisory.title|escape:'html'}></a><{else}><span title="<{$advisory.title|escape:'html'}>"><{$advisory.cve|default:$advisory.title|escape:'html'}></span><{/if}></strong>
-                                <{/foreach}>
-                            </td>
-                        </tr>
-                        <{/foreach}>
-                    </tbody>
-                </table>
-                <{if !$composerAdvisoriesAvailable}>
-                    <p><{$smarty.const._MODERN_COMPOSER_ADVISORIES_UNAVAILABLE}></p>
-                <{elseif $composerAdvisoriesAffected == 0}>
-                    <p><{$smarty.const._MODERN_COMPOSER_ADVISORIES_NONE}></p>
-                <{/if}>
+                <{include file=$composerPackagesTemplate tableClass="info-table" advisoriesUnavailable=$smarty.const._MODERN_COMPOSER_ADVISORIES_UNAVAILABLE advisoriesNone=$smarty.const._MODERN_COMPOSER_ADVISORIES_NONE}>
             </div>
         </details>
         <{/if}>

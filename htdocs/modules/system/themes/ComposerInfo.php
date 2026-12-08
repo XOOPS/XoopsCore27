@@ -6,6 +6,8 @@ if (basename($_SERVER['SCRIPT_FILENAME']) === 'ComposerInfo.php') {
     exit('Access Denied');
 }
 
+require_once __DIR__ . '/ComposerUpdates.php';
+
 class ComposerInfo
 {
     /**
@@ -21,22 +23,22 @@ class ComposerInfo
         global $xoopsLogger;
 
         try {
-            // Define the path to the composer.lock file
-            $composerLockPath = XOOPS_TRUST_PATH . '/composer';
-            // Get the packages data from composer.lock file
-            $packages = self::readComposerLockFile($composerLockPath);
-            // Extract package name and version
-            $composerPackages = self::extractPackageNamesAndVersions($packages);
+            $composerPackages = self::installedPackages();
             // Published advisories that cover an installed version (cached, see ComposerAdvisories)
             include_once __DIR__ . '/ComposerAdvisories.php';
             $check    = ComposerAdvisories::forPackages($composerPackages, $fetch);
+            $updates  = ComposerUpdates::cached($composerPackages);
             $affected = 0;
             foreach ($composerPackages as $i => $package) {
                 $composerPackages[$i]['advisories'] = $check['advisories'][$package['name']] ?? [];
+                $composerPackages[$i]['newer'] = $updates['updates'][$package['name']] ?? '';
                 $affected += [] === $composerPackages[$i]['advisories'] ? 0 : 1;
             }
             // Assign the $composerPackages array to the Smarty template
+            xoops_loadLanguage('composer', 'system');
             $xoopsTpl->assign('composerPackages', $composerPackages);
+            $xoopsTpl->assign('composerPackagesTemplate', __DIR__ . '/composer_packages.tpl');
+            $xoopsTpl->assign('composerReleaseCheck', $updates);
             $xoopsTpl->assign('composerAdvisoriesAvailable', $check['available']);
             $xoopsTpl->assign('composerAdvisoriesAffected', $affected);
         } catch (Exception $e) {
@@ -46,41 +48,44 @@ class ComposerInfo
         }
     }
 
-    // Function to read and parse composer.lock file
-    private static function readComposerLockFile(string $composerLockPath): array
+    /**
+     * Check for newer releases of the packages installed on this site.
+     *
+     * @return array{complete: bool, updates: array<string, string>}
+     * @throws \RuntimeException If installed package metadata is unreadable or has the wrong structure.
+     * @throws \JsonException If installed package metadata is not valid JSON.
+     */
+    public static function refreshUpdates(): array
     {
-        $composerLockFile = $composerLockPath . '.lock';
-        if (!file_exists($composerLockFile)) {
-            $composerLockFile = $composerLockPath . '.dist.lock';
-        }
-        if (!file_exists($composerLockFile)) {
-            throw new InvalidArgumentException('Failed to read the file: ' . $composerLockFile);
-        }
-
-        $composerLockData = file_get_contents($composerLockFile);
-
-        if ($composerLockData === false) {
-            throw new RuntimeException('Failed to read the file: ' . $composerLockFile);
-        }
-
-        $composerData = json_decode($composerLockData, true);
-
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            throw new JsonException('Failed to decode JSON data: ' . json_last_error_msg());
-        }
-
-        return $composerData['packages'] ?? [];
+        return ComposerUpdates::refresh(self::installedPackages());
     }
 
-    // Function to extract package name and version (using array_map for optimization)
-    private static function extractPackageNamesAndVersions(array $packages): array
+    private static function installedPackages(): array
     {
-        return array_map(
-            static fn($package) => [
-                'name'    => $package['name'],
-                'version' => $package['version'],
-            ],
-            $packages,
-        );
+        // The local lockfile can predate a bundled vendor update.
+        $installedFile = XOOPS_TRUST_PATH . '/vendor/composer/installed.json';
+        set_error_handler(static fn(): bool => true, E_WARNING);
+        try {
+            $installedData = file_get_contents($installedFile);
+        } finally {
+            restore_error_handler();
+        }
+        if (false === $installedData) {
+            throw new RuntimeException('Failed to read Composer installed.json.');
+        }
+
+        $data = json_decode($installedData, false, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($data->packages ?? null)) {
+            throw new RuntimeException('Composer installed.json has no package list.');
+        }
+        $packages = [];
+        foreach ($data->packages as $package) {
+            if (!is_string($package->name ?? null) || !is_string($package->version ?? null)) {
+                throw new RuntimeException('Composer installed.json contains invalid package metadata.');
+            }
+            $packages[] = ['name' => $package->name, 'version' => $package->version];
+        }
+
+        return $packages;
     }
 }

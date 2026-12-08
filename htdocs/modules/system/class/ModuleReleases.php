@@ -60,7 +60,7 @@ final class SystemModuleReleases
         $directory = XOOPS_VAR_PATH . '/caches/module_releases';
         $cachePath = $directory . '/' . hash('sha256', XOOPS_URL . '|' . $repository) . '.json';
         $snapshot = $refresh
-            ? self::refresh($cachePath, $repository, $request ?? self::request(...))
+            ? self::refresh($cachePath, $repository, $request ?? static fn (string $url): ?array => self::request($url))
             : self::readSnapshot($cachePath);
         if (null === $snapshot) {
             return ['state' => 'unchecked'];
@@ -116,7 +116,7 @@ final class SystemModuleReleases
         // NewBB's legacy admin cleanup clears the shared xoops_cache directory.
         $directory = dirname($path);
         if (!is_dir($directory) && !self::fileOperation(static fn (): bool => mkdir($directory, 0700)) && !is_dir($directory)) {
-            self::logCacheFailure();
+            self::warnCacheFailure();
 
             return ['expires' => time()];
         }
@@ -124,7 +124,7 @@ final class SystemModuleReleases
         // Keep the lock file in place so all concurrent requests lock the same file.
         $lock = self::fileOperation(static fn () => fopen($path . '.lock', 'c'));
         if (false === $lock) {
-            self::logCacheFailure();
+            self::warnCacheFailure();
 
             return self::failedSnapshot($path);
         }
@@ -142,7 +142,7 @@ final class SystemModuleReleases
                 ? self::failedSnapshot($path)
                 : ['expires' => time() + self::CACHE_TTL, 'releases' => $releases];
             if (!self::writeSnapshot($path, $snapshot)) {
-                self::logCacheFailure();
+                self::warnCacheFailure();
             }
 
             return $snapshot;
@@ -154,20 +154,27 @@ final class SystemModuleReleases
     /** @return array<string, mixed> */
     private static function failedSnapshot(string $path): array
     {
-        $snapshot = self::readSnapshot($path) ?? ['expires' => time() + 300];
+        $snapshot = self::readSnapshot($path, true) ?? ['expires' => time() + 300];
         $snapshot['stale'] = true;
 
         return $snapshot;
     }
 
     /** @return array<string, mixed>|null */
-    private static function readSnapshot(string $path): ?array
+    private static function readSnapshot(string $path, bool $includeExpired = false): ?array
     {
         $body = is_file($path) ? self::fileOperation(static fn (): string|false => file_get_contents($path)) : false;
         $snapshot = is_string($body) ? json_decode($body, true) : null;
         $expires = $snapshot['expires'] ?? null;
 
-        return is_int($expires) && $expires > time() ? $snapshot : null;
+        if (!is_int($expires)) {
+            return null;
+        }
+        if ($expires > time() || (isset($snapshot['releases']) && ($includeExpired || ($snapshot['stale'] ?? false) === true))) {
+            return $snapshot;
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $snapshot */
@@ -188,7 +195,7 @@ final class SystemModuleReleases
                 && self::fileOperation(static fn (): bool => rename($temp, $path));
         } finally {
             if (is_file($temp) && !self::fileOperation(static fn (): bool => unlink($temp))) {
-                self::logCacheFailure();
+                self::warnCacheFailure();
             }
         }
     }
@@ -210,9 +217,9 @@ final class SystemModuleReleases
         }
     }
 
-    private static function logCacheFailure(): void
+    private static function warnCacheFailure(): void
     {
-        XoopsLogger::getInstance()->log('warning', 'Could not cache the module release check.');
+        trigger_error('Could not cache the module release check.', E_USER_WARNING);
     }
 
     /** @return array{latest: string, stable: string}|null */

@@ -114,6 +114,25 @@ try {
         throw new RuntimeException('A failed refresh did not preserve and mark the previous published release.');
     }
 
+    $snapshotFiles = glob($fixture . '/caches/module_releases/*.json');
+    if (false === $snapshotFiles || 1 !== count($snapshotFiles)) {
+        throw new RuntimeException('Expected a single release snapshot.');
+    }
+    $path = $snapshotFiles[0];
+    $snapshot = json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+    $snapshot['expires'] = time() - 1;
+    unset($snapshot['stale']);
+    if (false === file_put_contents($path, json_encode($snapshot, JSON_THROW_ON_ERROR))) {
+        throw new RuntimeException('Could not expire the fixture snapshot.');
+    }
+    if ('unchecked' !== SystemModuleReleases::forModule($module)['state']) {
+        throw new RuntimeException('An expired snapshot should be unchecked until a refresh is attempted.');
+    }
+    $expired = SystemModuleReleases::forModule($module, true, static fn (): array => ['status' => 503, 'body' => '']);
+    if ($failed !== $expired || $expired !== SystemModuleReleases::forModule($module)) {
+        throw new RuntimeException('A failed refresh erased the last successful result after its TTL expired.');
+    }
+
     $module->setInfo('module_status', ['Beta 7']);
     set_error_handler(static function (int $severity, string $message): bool {
         throw new ErrorException($message, 0, $severity);

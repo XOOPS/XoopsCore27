@@ -51,7 +51,12 @@ final class ComposerUpdates
      */
     public static function refresh(array $packages, ?callable $fetch = null): array
     {
-        return self::collect($packages, $fetch ?? self::fetch(...)) ?? ['complete' => false, 'updates' => []];
+        $result = self::collect($packages, $fetch ?? self::fetch(...));
+        if (is_array($result)) {
+            return $result;
+        }
+
+        return ['complete' => false, 'updates' => []];
     }
 
     private static function collect(array $packages, ?callable $fetch): ?array
@@ -66,7 +71,7 @@ final class ComposerUpdates
                 $result['complete'] = false;
                 continue;
             }
-            [$current, $prefix] = $line;
+            ['current' => $current, 'prefix' => $prefix] = $line;
             $key = self::CACHE_PREFIX . hash('sha256', $name . "\0" . $installed);
             $latest = self::cachedVersion($key, $parser, $current, $prefix);
             if (null === $latest) {
@@ -133,7 +138,7 @@ final class ComposerUpdates
         }
     }
 
-    /** @return array{string, string}|null */
+    /** @return array{current: string, prefix: string}|null */
     private static function releaseLine(VersionParser $parser, string $installed): ?array
     {
         try {
@@ -148,7 +153,7 @@ final class ComposerUpdates
         // Before 1.0, a new minor release can break callers.
         $prefix = '0' === $parts[1] ? '0.' . $parts[2] . '.' : $parts[1] . '.';
 
-        return [$current, $prefix];
+        return ['current' => $current, 'prefix' => $prefix];
     }
 
     private static function latestOnLine(

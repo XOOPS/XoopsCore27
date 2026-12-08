@@ -42,7 +42,12 @@ if (1 === Request::getInt('composer_updates', 0, 'POST')) {
     // Release metadata requests should not lock the administrator's other tabs.
     session_write_close();
     require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerInfo.php';
-    $updates = ComposerInfo::refreshUpdates();
+    try {
+        $updates = ComposerInfo::refreshUpdates();
+    } catch (\Throwable $e) {
+        $xoopsLogger->log('warning', 'Composer release check unavailable.', ['exception' => $e]);
+        $updates = ['complete' => false, 'updates' => []];
+    }
     header('Cache-Control: no-store');
     if (str_contains(Request::getString('HTTP_ACCEPT', '', 'SERVER'), 'application/json')) {
         header('Content-Type: application/json; charset=UTF-8');

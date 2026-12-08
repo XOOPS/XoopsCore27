@@ -373,6 +373,94 @@ final class ComposerAdvisoriesCacheTest extends TestCase
         $this->assertCount(2, $this->requests);
     }
 
+    #[Test]
+    public function aPartialCheckReusesSuccessfulChecksAndContinuesWithPendingPackages(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/checked', 'version' => '1.0.0'],
+            ['name' => 'acme/unavailable', 'version' => '1.0.0'],
+        ];
+        ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/checked":[{"version":"1.0.1"}]}}'));
+        $packages[] = ['name' => 'acme/pending', 'version' => '1.0.0'];
+        $this->requests = [];
+
+        $result = ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/pending":[]}}'));
+
+        $this->assertSame(['complete' => false, 'updates' => ['acme/checked' => '1.0.1']], $result);
+        $this->assertSame(['https://repo.packagist.org/p2/acme/pending.json'], $this->requests);
+    }
+
+    #[Test]
+    public function aFailedCheckKeepsAConcurrentSuccessfulResult(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [['name' => 'acme/one', 'version' => '1.0.0']];
+        $result = ComposerUpdates::refresh($packages, function () use ($packages): false {
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/one":[{"version":"1.0.1"}]}}'));
+
+            return false;
+        });
+
+        $expected = ['complete' => true, 'updates' => ['acme/one' => '1.0.1']];
+        $this->assertSame($expected, $result);
+        $this->assertSame($expected, ComposerUpdates::cached($packages));
+    }
+
+    #[Test]
+    public function damagedCachedVersionsAreCheckedAgain(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [['name' => 'acme/one', 'version' => '1.0.0']];
+        $key = 'system_composer_release_' . hash('sha256', "acme/one\0" . '1.0.0');
+
+        $this->assertTrue(XoopsCache::write($key, ['version' => '1.0.1'], 60));
+        $this->assertNull(ComposerUpdates::cached($packages));
+        $this->assertTrue(XoopsCache::write($key, '2.0.0', 60));
+        $this->assertNull(ComposerUpdates::cached($packages));
+
+        $this->assertSame(
+            ['complete' => true, 'updates' => ['acme/one' => '1.0.1']],
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{"acme/one":[{"version":"1.0.1"}]}}'))
+        );
+    }
+
+    #[Test]
+    public function aBranchCannotBeReportedAsCheckedAgainstStableReleases(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/one', 'version' => 'dev-main'],
+            ['name' => 'acme/two', 'version' => '1.x-dev'],
+        ];
+
+        $this->assertSame(
+            ['complete' => false, 'updates' => []],
+            ComposerUpdates::refresh($packages, $this->answering('{"packages":{}}'))
+        );
+        $this->assertSame([], $this->requests);
+    }
+
+    #[Test]
+    public function aFetchErrorLeavesOtherPackagesChecked(): void
+    {
+        require_once XOOPS_ROOT_PATH . '/modules/system/themes/ComposerUpdates.php';
+        $packages = [
+            ['name' => 'acme/unavailable', 'version' => '1.0.0'],
+            ['name' => 'acme/checked', 'version' => '1.0.0'],
+        ];
+
+        $result = ComposerUpdates::refresh($packages, static function (string $url): string {
+            if (str_contains($url, '/unavailable.json')) {
+                throw new \TypeError('Example fetch error');
+            }
+
+            return '{"packages":{"acme/checked":[{"version":"1.0.1"}]}}';
+        });
+
+        $this->assertSame(['complete' => false, 'updates' => ['acme/checked' => '1.0.1']], $result);
+    }
+
     /**
      * Render the package rows and the status line of one admin theme's panel.
      *

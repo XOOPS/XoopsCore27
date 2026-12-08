@@ -48,6 +48,13 @@ class ComposerInfo
         }
     }
 
+    /**
+     * Check for newer releases of the packages installed on this site.
+     *
+     * @return array{complete: bool, updates: array<string, string>}
+     * @throws \RuntimeException If installed package metadata is unreadable or has the wrong structure.
+     * @throws \JsonException If installed package metadata is not valid JSON.
+     */
     public static function refreshUpdates(): array
     {
         return ComposerUpdates::refresh(self::installedPackages());
@@ -57,23 +64,28 @@ class ComposerInfo
     {
         // The local lockfile can predate a bundled vendor update.
         $installedFile = XOOPS_TRUST_PATH . '/vendor/composer/installed.json';
-        if (!is_readable($installedFile)) {
-            throw new RuntimeException('Failed to read the file: ' . $installedFile);
+        set_error_handler(static fn(): bool => true, E_WARNING);
+        try {
+            $installedData = file_get_contents($installedFile);
+        } finally {
+            restore_error_handler();
         }
-
-        $installedData = file_get_contents($installedFile);
         if (false === $installedData) {
-            throw new RuntimeException('Failed to read the file: ' . $installedFile);
+            throw new RuntimeException('Failed to read Composer installed.json.');
         }
 
-        $composerData = json_decode($installedData, true, 512, JSON_THROW_ON_ERROR);
+        $data = json_decode($installedData, false, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($data->packages ?? null)) {
+            throw new RuntimeException('Composer installed.json has no package list.');
+        }
+        $packages = [];
+        foreach ($data->packages as $package) {
+            if (!is_string($package->name ?? null) || !is_string($package->version ?? null)) {
+                throw new RuntimeException('Composer installed.json contains invalid package metadata.');
+            }
+            $packages[] = ['name' => $package->name, 'version' => $package->version];
+        }
 
-        return array_map(
-            static fn($package) => [
-                'name'    => $package['name'],
-                'version' => $package['version'],
-            ],
-            $composerData['packages'] ?? [],
-        );
+        return $packages;
     }
 }

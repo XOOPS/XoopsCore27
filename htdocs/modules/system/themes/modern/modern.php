@@ -398,6 +398,12 @@ class XoopsGuiModern extends XoopsSystemGui
             $modpath = XOOPS_URL . '/modules/' . $moddir;
             $modname = $xoopsModule->getInfo('name') . '  (' . $xoopsModule->getInfo('version') . ')';
             $modid   = $xoopsModule->getVar('mid');
+            require_once XOOPS_ROOT_PATH . '/modules/system/class/ModuleReleases.php';
+            $moduleRelease = SystemModuleReleases::forModule($xoopsModule);
+            if (null !== $moduleRelease) {
+                xoops_loadLanguage('admin/modulereleases', 'system');
+                $tpl->assign('module_github_release', $moduleRelease);
+            }
 
             $mod_options = $xoopsModule->getAdminMenu();
             foreach (array_keys($mod_options) as $item) {

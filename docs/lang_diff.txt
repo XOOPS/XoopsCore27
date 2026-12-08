@@ -6,6 +6,8 @@ Below are language differences from one version to the next.
 ================================
 2026/11: Version 2.7.5 NOT RELEASED
 ================================
+/htdocs/modules/system/language/english/admin/modulereleases.php
+- added the GitHub module release column, refresh action, and release status messages.
 /htdocs/modules/system/language/english/composer.php
 - added the Composer Packages column labels and release check messages in the new file.
 /upgrade/language/english/upd_2.7.4-to-2.7.5.php

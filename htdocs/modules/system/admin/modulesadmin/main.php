@@ -113,6 +113,13 @@ if ('list' === $op) {
 
 switch ($op) {
     case 'list':
+        require_once XOOPS_ROOT_PATH . '/modules/system/class/ModuleReleases.php';
+        xoops_loadLanguage('admin/modulereleases', 'system');
+        $releaseRefreshRequested = Request::hasVar('refresh_module_releases', 'POST');
+        $refreshReleases = $releaseRefreshRequested
+            && $GLOBALS['xoopsSecurity']->check(true, false, 'XOOPS_MODULE_RELEASES');
+        $xoopsTpl->assign('module_release_token_error', $releaseRefreshRequested && !$refreshReleases);
+
         // Define Stylesheet
         $xoTheme->addStylesheet(XOOPS_URL . '/modules/system/css/admin.css');
         $xoTheme->addStylesheet(XOOPS_URL . '/modules/system/css/ui/' . xoops_getModuleOption('jquery_theme', 'system') . '/ui.all.css');
@@ -145,6 +152,7 @@ switch ($op) {
             $listed_mods[$i]['dirname']       = htmlspecialchars((string) $module->getVar('dirname'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $listed_mods[$i]['adminindex']    = htmlspecialchars((string) $module->getInfo('adminindex'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $listed_mods[$i]['version']       = $module->getVar('version');
+            $listed_mods[$i]['release']       = SystemModuleReleases::forModule($module, $refreshReleases);
             $listed_mods[$i]['last_update']   = formatTimestamp($module->getVar('last_update'), 'm');
             $listed_mods[$i]['author']        = htmlspecialchars((string) $module->getInfo('author'), ENT_QUOTES | ENT_HTML5);
             $listed_mods[$i]['credits']       = htmlspecialchars((string) $module->getInfo('credits'), ENT_QUOTES | ENT_HTML5);

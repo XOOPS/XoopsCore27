@@ -444,3 +444,42 @@ ul.jqueryFileTree a:hover {
     background-color: transparent;
     color: #529214;
 }
+
+.composer-packages table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.composer-packages th {
+    text-align: start;
+}
+
+.composer-packages th:first-child {
+    width: 52%;
+}
+
+.composer-packages th,
+.composer-packages td {
+    padding-inline-end: 0.75rem;
+    vertical-align: top;
+}
+
+.composer-packages .composer-package-name,
+.composer-packages .composer-package-advisories td {
+    overflow-wrap: anywhere;
+}
+
+.composer-package-advisories ul {
+    list-style: none;
+    margin: 0 0 0.5rem;
+    padding-inline-start: 1rem;
+}
+
+.composer-packages .has-update .composer-package-name {
+    color: #874900;
+    font-weight: 600;
+}
+
+body.dark-mode .composer-packages .has-update .composer-package-name {
+    color: #ffc36b;
+}

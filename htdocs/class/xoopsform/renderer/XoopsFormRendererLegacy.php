@@ -73,7 +73,7 @@ class XoopsFormRendererLegacy implements XoopsFormRendererInterface
         $ele_name      = $element->getName();
         $ele_title     = $element->getTitle();
         $ele_id        = $ele_name;
-        $ele_value     = $element->getValue();
+        $ele_value     = $this->optionValueStrings($element->getValue());
         $ele_options   = $element->getOptions();
         $ele_extra     = $element->getExtra();
         $ele_delimiter = empty($element->columns) ? $element->getDelimeter() : '';
@@ -103,7 +103,7 @@ class XoopsFormRendererLegacy implements XoopsFormRendererInterface
             $ret .= '<input type="checkbox" name="' . $ele_name . '" id="' . $ele_id . $id_ele . '" '
                 . ' title="' . $ele_title . '" value="' . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . '"';
 
-            if (count($ele_value) > 0 && in_array($value, $ele_value)) {
+            if (in_array((string) $value, $ele_value, true)) {
                 $ret .= ' checked';
             }
             $ret .= $ele_extra . ' />' . '<label name="xolb_' . $ele_name . '" for="'
@@ -320,7 +320,7 @@ EOJS;
         $ret           = '';
         $ele_name      = $element->getName();
         $ele_title     = $element->getTitle();
-        $ele_value     = $element->getValue();
+        $ele_value     = $this->optionValueStrings($element->getValue());
         $ele_options   = $element->getOptions();
         $ele_extra     = $element->getExtra();
         $ele_delimiter = empty($element->columns) ? $element->getDelimeter() : '';
@@ -341,7 +341,7 @@ EOJS;
             $ret .= '<input type="radio" name="' . $ele_name . '" id="' . $ele_name . $id_ele
                 . '" title = "' . htmlspecialchars($ele_title, ENT_QUOTES | ENT_HTML5) . '" value="'
                 . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . '"';
-            if (isset($ele_value) && $value == $ele_value) {
+            if (in_array((string) $value, $ele_value, true)) {
                 $ret .= ' checked';
             }
             $ret .= $ele_extra . ' />' . "<label name='xolb_{$ele_name}' for='" . $ele_name . $id_ele
@@ -374,7 +374,7 @@ EOJS;
     {
         $ele_name    = $element->getName();
         $ele_title   = $element->getTitle();
-        $ele_value   = $element->getValue();
+        $ele_value   = $this->optionValueStrings($element->getValue());
         $ele_options = $element->getOptions();
         $ret = '<select size="' . $element->getSize() . '"' . $element->getExtra();
         if ($element->isMultiple() != false) {
@@ -385,7 +385,7 @@ EOJS;
         }
         foreach ($ele_options as $value => $name) {
             $ret .= '<option value="' . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . '"';
-            if (count($ele_value) > 0 && in_array($value, $ele_value)) {
+            if (in_array((string) $value, $ele_value, true)) {
                 $ret .= ' selected';
             }
             $ret .= '>' . $name . '</option>';

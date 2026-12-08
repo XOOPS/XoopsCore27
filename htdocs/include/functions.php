@@ -238,7 +238,7 @@ function xoops_setActiveModules()
  */
 function xoops_isActiveModule($dirname)
 {
-    return isset($dirname) && in_array($dirname, xoops_getActiveModules());
+    return (is_string($dirname) || is_int($dirname)) && in_array((string) $dirname, xoops_getActiveModules(), true);
 }
 
 /**

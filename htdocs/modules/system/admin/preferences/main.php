@@ -434,6 +434,7 @@ switch ($op) {
                 $config    = $config_handler->getConfig($conf_ids[$i]);
                 $confName  = $config->getVar('conf_name');
                 $formType  = $config->getVar('conf_formtype');
+                $oldValue  = (string) $config->getVar('conf_value', 'n');
                 // For multi-select form types, when nothing is selected the key
                 // is absent from POST.  Request::getVar() would then fall back
                 // to the old value, silently preserving the previous selection.
@@ -442,9 +443,9 @@ switch ($op) {
                 if (in_array($formType, $multiFormTypes, true) && !Request::hasVar($confName, 'POST')) {
                     $new_value = [];
                 } else {
-                    $new_value = Request::getVar($confName, $config->getVar('conf_value'), 'POST');
+                    $new_value = Request::getVar($confName, $oldValue, 'POST');
                 }
-                if (is_array($new_value) || $new_value != $config->getVar('conf_value')) {
+                if (is_array($new_value) || (string) $new_value !== $oldValue) {
                     // if language has been changed
                     if (!$lang_updated && $config->getVar('conf_catid') == XOOPS_CONF && $config->getVar('conf_name') === 'language') {
                         $xoopsConfig['language'] = $new_value;

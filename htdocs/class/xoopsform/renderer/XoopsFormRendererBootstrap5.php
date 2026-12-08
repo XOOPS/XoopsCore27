@@ -115,7 +115,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
         $ret = '';
 
         $idSuffix = 0;
-        $elementValue = $element->getValue();
+        $elementValue = $this->optionValueStrings($element->getValue());
         $elementOptions = $element->getOptions();
         foreach ($elementOptions as $value => $name) {
             ++$idSuffix;
@@ -125,7 +125,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
                 . htmlspecialchars(strip_tags($name), ENT_QUOTES | ENT_HTML5) . "' value='"
                 . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . "'";
 
-            if (is_array($elementValue) ? in_array($value, $elementValue) : $value == $elementValue) {
+            if (in_array((string) $value, $elementValue, true)) {
                 $ret .= ' checked';
             }
             $ret .= $element->getExtra() . '>';
@@ -151,7 +151,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
         $ret = '';
 
         $idSuffix = 0;
-        $elementValue = $element->getValue();
+        $elementValue = $this->optionValueStrings($element->getValue());
         $elementOptions = $element->getOptions();
         foreach ($elementOptions as $value => $name) {
             ++$idSuffix;
@@ -161,7 +161,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
                 . htmlspecialchars(strip_tags($name), ENT_QUOTES | ENT_HTML5) . "' value='"
                 . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . "'";
 
-            if (is_array($elementValue) ? in_array($value, $elementValue) : $value == $elementValue) {
+            if (in_array((string) $value, $elementValue, true)) {
                 $ret .= ' checked';
             }
             $ret .= $element->getExtra() . '>' . $name . $element->getDelimeter();
@@ -187,7 +187,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
         $ret = '';
 
         $idSuffix = 0;
-        $elementValue = $element->getValue();
+        $elementValue = $this->optionValueStrings($element->getValue());
         $elementOptions = $element->getOptions();
         foreach ($elementOptions as $value => $name) {
             ++$idSuffix;
@@ -197,7 +197,7 @@ class XoopsFormRendererBootstrap5 implements XoopsFormRendererInterface, XoopsFo
                 . htmlspecialchars(strip_tags($name), ENT_QUOTES | ENT_HTML5) . "' value='"
                 . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . "'";
 
-            if (is_array($elementValue) ? in_array($value, $elementValue) : $value == $elementValue) {
+            if (in_array((string) $value, $elementValue, true)) {
                 $ret .= ' checked';
             }
             $ret .= $element->getExtra() . '>';
@@ -446,7 +446,7 @@ EOJS;
     {
         $ele_name    = $element->getName();
         $ele_title   = $element->getTitle();
-        $ele_value   = $element->getValue();
+        $ele_value   = $this->optionValueStrings($element->getValue());
         $ele_options = $element->getOptions();
         $ret = '<select class="form-select" size="'
             . $element->getSize() . '"' . $element->getExtra();
@@ -458,7 +458,7 @@ EOJS;
         }
         foreach ($ele_options as $value => $name) {
             $ret .= '<option value="' . htmlspecialchars($value, ENT_QUOTES | ENT_HTML5) . '"';
-            if (count($ele_value) > 0 && in_array($value, $ele_value)) {
+            if (in_array((string) $value, $ele_value, true)) {
                 $ret .= ' selected';
             }
             $ret .= '>' . $name . '</option>';

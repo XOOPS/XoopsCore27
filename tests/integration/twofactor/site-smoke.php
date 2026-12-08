@@ -208,6 +208,67 @@ try {
     $sessions = $db->query("SELECT COUNT(*) AS n FROM `{$prefix}_session`")->fetch_assoc();
     siteCheck((int) $sessions['n'] > 0, 'Real XOOPS database sessions were not persisted');
     echo "PASS: real users-admin permissions/password/CSRF/reset and MySQL session persistence\n";
+
+    $db->query("INSERT INTO `{$prefix}_users` (uid, uname, email, level) VALUES
+        (101, '1932', 'rename-first@example.invalid', 1),
+        (102, '01932', 'rename-second@example.invalid', 1),
+        (103, 'CaseName', 'rename-third@example.invalid', 1)");
+    $adminUsers = '/modules/system/admin.php?fct=users';
+    $userEditDefaults = [
+        'timezone_offset' => '0',
+        'notify_method' => '1',
+        'notify_mode' => '0',
+        'uorder' => '0',
+    ];
+    foreach ([
+        [101, '01932', 'rename-first@example.invalid', '1932'],
+        [103, 'casename', 'rename-third@example.invalid', 'casename'],
+    ] as [$targetUid, $newName, $email, $expectedName]) {
+        $form = $site->request($adminUsers . '&op=users_edit&uid=' . $targetUid, $cookies);
+        $saved = $site->request($adminUsers, $cookies, $site->token($form) + [
+            'op' => 'users_save', 'uid' => $targetUid, 'uname' => $newName, 'email' => $email,
+        ] + $userEditDefaults);
+        $storedName = $db->execute_query("SELECT uname FROM `{$prefix}_users` WHERE uid=?", [$targetUid])->fetch_row()[0];
+        siteCheck($storedName === $expectedName, 'Users admin saved the wrong name for account ' . $targetUid);
+        if ($newName !== $expectedName) {
+            siteCheck(str_contains($saved['body'], 'User name ' . $newName . ' already exists'), 'Users admin omitted the duplicate-name error');
+        }
+    }
+    echo "PASS: admin username edits respect duplicate text names and permit case-only changes\n";
+
+    $form = $site->request($adminUsers . '&op=users_edit&uid=103', $cookies);
+    $passwordBefore = $db->query("SELECT pass FROM `{$prefix}_users` WHERE uid=103")->fetch_row()[0];
+    $response = $site->request($adminUsers, $cookies, $site->token($form) + [
+        'op' => 'users_save', 'uid' => 103, 'uname' => 'casename', 'email' => 'rename-third@example.invalid',
+        'password' => '73100621', 'pass2' => '073100621',
+    ] + $userEditDefaults);
+    siteCheck(str_contains($response['body'], 'the new passwords do not match'), 'Users admin omitted the password mismatch error');
+    siteCheck(
+        $db->query("SELECT pass FROM `{$prefix}_users` WHERE uid=103")->fetch_row()[0] === $passwordBefore,
+        'Users admin accepted different password and confirmation strings'
+    );
+    echo "PASS: admin password confirmation compares the full text\n";
+
+    $db->query("INSERT INTO `{$prefix}_config` (conf_modid, conf_catid, conf_name, conf_title, conf_value, conf_formtype, conf_valuetype)
+        VALUES (0, 1, 'smoke_text_value', 'Text value', '0012', 'textbox', 'text')");
+    $configId = $db->insert_id;
+    $preferences = '/modules/system/admin.php?fct=preferences';
+    $form = $site->request($preferences . '&op=show&confcat_id=1', $cookies);
+    $site->request($preferences, $cookies, $site->token($form) + [
+        'op' => 'save', 'conf_ids' => [$configId], 'smoke_text_value' => '12',
+    ]);
+    $savedValue = $db->execute_query("SELECT conf_value FROM `{$prefix}_config` WHERE conf_id=?", [$configId])->fetch_row()[0];
+    siteCheck($savedValue === '12', 'System Preferences discarded a leading-zero change to a text value');
+    echo "PASS: preferences save distinct text values\n";
+
+    $realName = "O'Neil Smoke";
+    $db->execute_query("UPDATE `{$prefix}_users` SET name=? WHERE uid=103", [$realName]);
+    $results = $site->request($adminUsers . '&op=list&user_name_match=2&user_name=' . rawurlencode($realName), $cookies);
+    siteCheck(
+        str_contains($results['body'], 'casename') && !str_contains($results['body'], '01932'),
+        'Users admin did not find the exact name containing an apostrophe'
+    );
+    echo "PASS: Users admin finds text containing an apostrophe\n";
     // This site cannot create xoops_data/configs/textsanitizer/config.php: a page with the DHTML editor still renders, on the shipped defaults.
     // Profile goes off again first: active, it takes /edituser.php over, and its tables are not installed here.
     $site->setModuleActive('profile', false);

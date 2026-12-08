@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace modulesprofile;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use XoopsTestStubDatabase;
@@ -243,6 +244,72 @@ class ProfileFieldTest extends TestCase
         $field = new \ProfileField();
         $field->setVar('field_type', 'textbox');
         $this->assertSame('hello', $field->getValueForSave('hello'));
+    }
+
+    #[Test]
+    public function multipleChoiceOutputKeepsPaddedAndPlainKeysDistinct(): void
+    {
+        $field = $this->getMockBuilder(\ProfileField::class)->onlyMethods(['getUserVars'])->getMock();
+        $field->method('getUserVars')->willReturn([]);
+        $field->setVar('field_name', 'code');
+        $field->setVar('field_type', 'select_multi');
+        $field->setVar('field_options', ['0012' => 'Padded', 12 => 'Plain']);
+        $profile = new \XoopsObject();
+        $profile->initVar('code', XOBJ_DTYPE_ARRAY, ['0012']);
+
+        self::assertSame(['0012' => 'Padded'], $field->getOutputValue(new \XoopsObject(), $profile));
+    }
+
+    #[Test]
+    #[DataProvider('singleChoiceValues')]
+    public function singleChoiceRestoresItsConfiguredKey(
+        string $type,
+        int $valueType,
+        string $storedValue,
+        array $options,
+        ?string $expectedKey
+    ): void {
+        require_once XOOPS_ROOT_PATH . '/class/xoopsform/renderer/XoopsFormRendererInterface.php';
+        require_once XOOPS_ROOT_PATH . '/class/xoopsform/renderer/XoopsFormRendererLegacy.php';
+
+        $field = $this->getMockBuilder(\ProfileField::class)->onlyMethods(['getUserVars'])->getMock();
+        $field->method('getUserVars')->willReturn([]);
+        $field->setVar('field_name', 'choice');
+        $field->setVar('field_title', 'Choice');
+        $field->setVar('field_type', $type);
+        $field->setVar('field_valuetype', $valueType);
+        $field->setVar('field_options', $options);
+
+        $profile = new \XoopsObject();
+        $profile->initVar('choice', $valueType, $storedValue);
+        $user = new \XoopsObject();
+        $element = $field->getEditElement($user, $profile);
+        $renderer = new \XoopsFormRendererLegacy();
+        $html = $type === 'select' ? $renderer->renderFormSelect($element) : $renderer->renderFormRadio($element);
+
+        if ($expectedKey === null) {
+            self::assertDoesNotMatchRegularExpression('/\s(?:selected|checked)\b/', $html);
+            self::assertSame('', $field->getOutputValue($user, $profile));
+            return;
+        }
+
+        $attribute = $type === 'select' ? 'selected' : 'checked';
+        self::assertStringContainsString('value="' . $expectedKey . '" ' . $attribute, $html);
+        self::assertSame($options[$expectedKey], $field->getOutputValue($user, $profile));
+    }
+
+    public static function singleChoiceValues(): array
+    {
+        return [
+            'decimal select' => ['select', XOBJ_DTYPE_DECIMAL, '1.250000', ['1.25' => 'Decimal'], '1.25'],
+            'decimal radio' => ['radio', XOBJ_DTYPE_DECIMAL, '1.250000', ['1.25' => 'Decimal'], '1.25'],
+            'padded integer option' => ['select', XOBJ_DTYPE_INT, '12', ['0012' => 'Padded'], '0012'],
+            'float storage precision' => ['select', XOBJ_DTYPE_FLOAT, '0.100000001', ['0.1' => 'Float'], '0.1'],
+            'text keys stay distinct' => ['radio', XOBJ_DTYPE_TXTBOX, '0012', ['0012' => 'Padded', 12 => 'Plain'], '0012'],
+            'exact numeric key wins' => ['select', XOBJ_DTYPE_INT, '12', ['0012' => 'Padded', 12 => 'Plain'], '12'],
+            'ambiguous numeric keys' => ['select', XOBJ_DTYPE_INT, '12', ['0012' => 'Padded', '012' => 'Also padded'], null],
+            'missing text key' => ['select', XOBJ_DTYPE_TXTBOX, '12', ['0012' => 'Padded'], null],
+        ];
     }
 
     #[Test]

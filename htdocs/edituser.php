@@ -362,7 +362,7 @@ if ($op === 'avatarchoose') {
     /** @var \XoopsAvatarHandler $avt_handler */
     $avt_handler = xoops_getHandler('avatar');
     if (Request::hasVar('user_avatar', 'POST')) {
-        $user_avatar     = $xoopsDB->escape(trim(Request::getString('user_avatar', '', 'POST')));
+        $user_avatar     = trim(Request::getString('user_avatar', '', 'POST'));
         $criteria_avatar = new CriteriaCompo(new Criteria('avatar_file', $user_avatar));
         $criteria_avatar->add(new Criteria('avatar_type', 'S'));
         $avatars = $avt_handler->getObjects($criteria_avatar);

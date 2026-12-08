@@ -20,6 +20,14 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 
 trait XoopsFormRendererValueEscapeTrait
 {
+    /** Normalize current choices to the strings an HTML form submits. */
+    private function optionValueStrings(mixed $value): array
+    {
+        $values = is_array($value) ? $value : ($value === null ? [] : [$value]);
+
+        return array_map(static fn ($option): string => is_bool($option) ? (string) (int) $option : (string) $option, $values);
+    }
+
     /**
      * Escape a form element value for HTML text/attribute context, idempotently.
      *

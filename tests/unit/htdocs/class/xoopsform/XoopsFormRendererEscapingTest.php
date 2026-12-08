@@ -139,6 +139,37 @@ final class XoopsFormRendererEscapingTest extends TestCase
         ];
     }
 
+    #[Test]
+    #[DataProvider('rendererProvider')]
+    public function optionsAreMatchedAsSubmittedStrings(string $rendererName): void
+    {
+        require_once XOOPS_ROOT_PATH . '/class/xoopsformloader.php';
+        $rendererClass = '\XoopsFormRenderer' . $rendererName;
+        $renderer = new $rendererClass();
+        foreach ([['0012', '0012'], ['12', '12'], [12, '12'], [12.0, '12'], [false, '0']] as [$value, $expected]) {
+            foreach ([
+                'renderFormSelect' => [new \XoopsFormSelect('Code', 'code', [$value]), '//option[@selected]'],
+                'renderFormCheckBox' => [new \XoopsFormCheckBox('Code', 'code', [$value]), '//input[@checked]'],
+                'renderFormRadio' => [new \XoopsFormRadio('Code', 'code', $value), '//input[@checked]'],
+            ] as $method => [$element, $selectedNodes]) {
+                $element->addOptionArray(['0012' => 'Padded', 12 => 'Plain', 0 => 'Zero']);
+                $dom = new DOMDocument();
+                $dom->loadHTML($renderer->$method($element), LIBXML_NOERROR | LIBXML_NOWARNING);
+                $values = [];
+                foreach ((new DOMXPath($dom))->query($selectedNodes) as $option) {
+                    $values[] = $option->getAttribute('value');
+                }
+                self::assertSame([$expected], $values, $method);
+            }
+        }
+
+        require_once XOOPS_ROOT_PATH . '/language/english/timezone.php';
+        $timezone = new \XoopsFormSelectTimezone('Time zone', 'timezone', '5.0');
+        $dom = new DOMDocument();
+        $dom->loadHTML($renderer->renderFormSelect($timezone), LIBXML_NOERROR | LIBXML_NOWARNING);
+        self::assertSame('5', (new DOMXPath($dom))->evaluate('string(//option[@selected]/@value)'));
+    }
+
     public static function rendererProvider(): array
     {
         return [

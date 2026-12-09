@@ -22,58 +22,73 @@ declare(strict_types=1);
 defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 
 /**
- * GitHub release checks for modules with a registered source repository.
+ * GitHub release checks for modules with a declared or discoverable repository.
  */
 final class SystemModuleReleases
 {
-    private const REPOSITORIES = [
-        'newbb' => 'XoopsModules25x/newbb',
-        'xwhoops' => 'XoopsModules27x/xwhoops',
+    private const CACHE_TTL = 86400;
+    private const NO_PUBLISHED_RELEASES = ['latest' => '', 'stable' => '', 'empty' => true];
+    private const LEGACY_RELEASE_VERSIONS = [
+        // XOOPS Info used the decimal version 2.20 in the manifest at this tag.
+        'xoopsmodules25x/xoopsinfo' => ['2.20_Alpha-1' => '2.2.0-alpha1'],
     ];
 
-    private const CACHE_TTL = 86400;
-
     /**
-     * Get a module's last release check or check its registered GitHub repository.
+     * Get cached results or check the declared repository or XOOPS organizations.
      *
-     * @param XoopsModule $module Installed module and its local release metadata.
+     * @param XoopsModule $module Installed module or a new module with loaded manifest metadata.
      * @param bool $refresh Whether to request a new snapshot.
      * @param callable|null $request Optional transport returning a status and response body.
-     * @return array<string, bool|string>|null Display data, or null for an unlisted module.
-     * @throws \Throwable If loading the installed module metadata fails.
+     * @return array<string, bool|string>|null Display data, or null if there is no valid source.
+     * @throws \Throwable If loading the module metadata fails.
      */
     public static function forModule(XoopsModule $module, bool $refresh = false, ?callable $request = null): ?array
     {
-        $repository = self::REPOSITORIES[(string) $module->getVar('dirname', 'n')] ?? null;
-        if (null === $repository) {
+        $isNew = $module->isNew();
+        $dirname = $isNew ? $module->getInfo('dirname') : $module->getVar('dirname', 'n');
+        $repositories = self::repositories($module, $dirname);
+        if ([] === $repositories) {
             return null;
         }
 
-        $installed = self::normalizeVersion((string) $module->getVar('version', 'n'));
         $manifestVersion = $module->getInfo('version');
         $local = is_scalar($manifestVersion) ? self::normalizeVersion((string) $manifestVersion) : null;
+        $installed = $isNew ? $local : self::normalizeVersion((string) $module->getVar('version', 'n'));
         $status = $module->getInfo('module_status');
         if (is_string($status) && null !== $installed && $installed === $local && !str_contains($installed, '-')) {
             $installed = self::normalizeVersion($local . '-' . $status) ?? $installed;
         }
 
         $directory = XOOPS_VAR_PATH . '/caches/module_releases';
-        $cachePath = $directory . '/' . hash('sha256', XOOPS_URL . '|' . $repository) . '.json';
-        $snapshot = $refresh
-            ? self::refresh($cachePath, $repository, $request ?? static fn (string $url): ?array => self::request($url))
-            : self::readSnapshot($cachePath);
-        if (null === $snapshot) {
-            return ['state' => 'unchecked'];
-        }
-        if (!isset($snapshot['releases'])) {
-            return ['state' => 'unavailable'];
+        foreach ($repositories as $repository) {
+            $cachePath = $directory . '/' . hash('sha256', XOOPS_URL . '|' . $repository) . '.json';
+            $snapshot = $refresh
+                ? self::refresh($cachePath, $repository, $request ?? static fn (string $url): ?array => self::request($url))
+                : self::readSnapshot($cachePath);
+            if (null === $snapshot) {
+                return ['state' => 'unchecked'];
+            }
+            if (!isset($snapshot['releases'])) {
+                return ['state' => 'unavailable'];
+            }
+            if (true !== ($snapshot['releases']['empty'] ?? false)) {
+                break;
+            }
+            if (true === ($snapshot['stale'] ?? false)) {
+                return ['state' => 'unavailable'];
+            }
         }
 
         $allowPrerelease = null !== $installed && str_contains($installed, '-');
-        $tag = $snapshot['releases'][$allowPrerelease ? 'latest' : 'stable'] ?? '';
-        $version = is_string($tag) ? self::normalizeVersion($tag) : null;
+        $channel = $allowPrerelease ? 'latest' : 'stable';
+        $tag = $snapshot['releases'][$channel] ?? '';
+        $version = is_string($tag)
+            ? (self::LEGACY_RELEASE_VERSIONS[strtolower($repository)][$tag]
+                ?? $snapshot['releases'][$channel . '_version']
+                ?? self::normalizeVersion($tag))
+            : null;
         $stale = true === ($snapshot['stale'] ?? false);
-        if (null === $version) {
+        if (!is_string($tag) || '' === $tag || !is_string($version) || '' === $version) {
             return ['state' => 'no_release', 'stale' => $stale];
         }
 
@@ -87,10 +102,33 @@ final class SystemModuleReleases
         ];
     }
 
+    /** @return array<int, string> */
+    private static function repositories(XoopsModule $module, mixed $dirname): array
+    {
+        if (in_array($dirname, ['system', 'pm', 'profile', 'protector'], true)) {
+            return [];
+        }
+
+        $declared = $module->getInfo('module_github_repository');
+        if (false !== $declared) {
+            return is_string($declared) && self::isRepository($declared) ? [$declared] : [];
+        }
+        if (!is_string($dirname) || !self::isRepository('XoopsModules27x/' . $dirname)) {
+            return [];
+        }
+
+        return ['XoopsModules27x/' . $dirname, 'XoopsModules25x/' . $dirname];
+    }
+
+    private static function isRepository(string $repository): bool
+    {
+        return 1 === preg_match('/\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/(?!\.{1,2}\z)[A-Za-z0-9_.-]{1,100}\z/', $repository);
+    }
+
     private static function normalizeVersion(string $version): ?string
     {
         if (!preg_match(
-            '/^v?(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?(?:[._ -]*(alpha|beta|rc|final|stable)[._ -]*(\d{0,6}))?$/iD',
+            '/^v?(\d{1,6})[._](\d{1,6})(?:[._](\d{1,6}))?(?:[._ -]*(alpha|beta|rc|final|stable)[._ -]*(\d{0,6}))?$/iD',
             trim($version),
             $parts,
         )) {
@@ -222,14 +260,20 @@ final class SystemModuleReleases
         trigger_error('Could not cache the module release check.', E_USER_WARNING);
     }
 
-    /** @return array{latest: string, stable: string}|null */
+    /** @return array<string, bool|string>|null */
     private static function fetchReleases(string $repository, callable $request): ?array
     {
         $base = 'https://api.github.com/repos/' . $repository . '/releases';
         $response = $request($base . '?per_page=30');
+        if (404 === ($response['status'] ?? null)) {
+            return self::NO_PUBLISHED_RELEASES;
+        }
         $entries = 200 === ($response['status'] ?? null) ? json_decode($response['body']) : null;
         if (!is_array($entries)) {
             return null;
+        }
+        if ([] === $entries) {
+            return self::NO_PUBLISHED_RELEASES;
         }
 
         $releases = self::selectReleases($entries);
@@ -254,20 +298,25 @@ final class SystemModuleReleases
      * Select by publication time. A version comparison is only used for the update indicator.
      *
      * @param array<int, mixed> $entries GitHub release objects.
-     * @return array{latest: string, stable: string}
+     * @return array{latest: string, stable: string, latest_version: string, stable_version: string}
      */
     private static function selectReleases(array $entries): array
     {
         $latest = $stable = '';
+        $latestVersion = $stableVersion = '';
         $latestDate = $stableDate = '';
         foreach ($entries as $release) {
             if (!($release instanceof \stdClass) || false !== ($release->draft ?? null)
-                || !is_string($release->tag_name ?? null) || !is_bool($release->prerelease ?? null)
+                || !is_string($release->tag_name ?? null) || '' === $release->tag_name || !is_bool($release->prerelease ?? null)
                 || !is_string($release->published_at ?? null)
                 || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $release->published_at)) {
                 continue;
             }
             $version = self::normalizeVersion($release->tag_name);
+            // Some old releases spell out the version only in the title (e.g. v110stable).
+            if (null === $version && is_string($release->name ?? null)) {
+                $version = self::normalizeVersion($release->name);
+            }
             // An unlabelled GitHub prerelease cannot be compared safely with the stable version.
             if (null === $version || $release->prerelease !== str_contains($version, '-')) {
                 continue;
@@ -275,14 +324,16 @@ final class SystemModuleReleases
             if ($release->published_at > $latestDate) {
                 $latestDate = $release->published_at;
                 $latest = $release->tag_name;
+                $latestVersion = $version;
             }
             if (!$release->prerelease && $release->published_at > $stableDate) {
                 $stableDate = $release->published_at;
                 $stable = $release->tag_name;
+                $stableVersion = $version;
             }
         }
 
-        return ['latest' => $latest, 'stable' => $stable];
+        return ['latest' => $latest, 'stable' => $stable, 'latest_version' => $latestVersion, 'stable_version' => $stableVersion];
     }
 
     /** @return array{status: int, body: string}|null */
@@ -291,7 +342,7 @@ final class SystemModuleReleases
         if (!extension_loaded('curl')) {
             return null;
         }
-        // The URL uses the fixed catalog and the client never follows redirects.
+        // The API host is fixed and repository paths are validated. Never follow redirects.
         $request = curl_init($url);
         if (false === $request) {
             return null;

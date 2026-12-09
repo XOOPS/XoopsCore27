@@ -34,12 +34,16 @@
         </div>
     </div>
     <div class="clear spacer"></div>
-    <form action="admin.php?fct=modulesadmin" method="post">
+<{/if}>
+<{if !empty($install_mods) || !empty($toinstall_mods)}>
+    <form action="admin.php?fct=modulesadmin<{if !empty($toinstall_mods)}>&amp;op=installlist<{/if}>" method="post">
         <{securityToken name='XOOPS_MODULE_RELEASES'}>
         <button type="submit" class="xo-formbuttons" name="refresh_module_releases" value="1"><{$smarty.const._AM_SYSTEM_MODULES_CHECK_RELEASES}></button>
         <{if $module_release_token_error}><p role="alert"><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_INVALID_TOKEN}></p><{/if}>
     </form>
     <div class="spacer"></div>
+<{/if}>
+<{if !empty($install_mods)}>
     <form action="admin.php" method="post" name="moduleadmin">
         <table id="xo-module-sort" class="outer" cellspacing="1">
             <thead>
@@ -258,6 +262,7 @@
         <tr class="txtcenter">
             <th><{$smarty.const._AM_SYSTEM_MODULES_MODULE}></th>
             <th><{$smarty.const._AM_SYSTEM_MODULES_VERSION}></th>
+            <th><{$smarty.const._AM_SYSTEM_MODULES_LATEST_RELEASE}></th>
             <th><{$smarty.const._AM_SYSTEM_MODULES_ACTION}></th>
         </tr>
         </thead>
@@ -278,6 +283,7 @@
                     </div>
                 </td>
                 <td><{$row.version}></td>
+                <td><{systemModuleRelease release=$row.release}></td>
                 <td class="xo-modsimages">
                     <a class="tooltip" href="<{$xoops_url}>/modules/system/admin.php?fct=modulesadmin&amp;op=install&amp;module=<{$row.dirname}>"
                        title="<{$smarty.const._AM_SYSTEM_MODULES_INSTALL}>">

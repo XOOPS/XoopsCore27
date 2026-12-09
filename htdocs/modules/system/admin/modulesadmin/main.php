@@ -98,10 +98,70 @@ if (in_array($op, ['order', 'display', 'display_in_menu'], true)) {
     exit;
 }
 
+if (in_array($op, ['list', 'installlist'], true)) {
+    require_once XOOPS_ROOT_PATH . '/modules/system/class/ModuleReleases.php';
+    xoops_loadLanguage('admin/modulereleases', 'system');
+    $releaseRefreshRequested = Request::hasVar('refresh_module_releases', 'POST');
+    $releaseTokenValid = !$releaseRefreshRequested || $GLOBALS['xoopsSecurity']->check(true, false, 'XOOPS_MODULE_RELEASES');
+    if ($releaseTokenValid) {
+        /** @var XoopsModuleHandler $module_handler */
+        $module_handler = xoops_getHandler('module');
+        $criteria = null;
+        if ('list' === $op) {
+            $criteria = new CriteriaCompo();
+            $criteria->setSort('weight');
+            $criteria->setOrder('ASC');
+        }
+        $installed_mods = $module_handler->getObjects($criteria);
+        $installedDirs = array_map(static fn (XoopsModule $module) => $module->getInfo('dirname'), $installed_mods);
+        $installableDirs = [];
+        foreach (XoopsLists::getModulesList() as $file) {
+            $file = trim((string) $file);
+            if (!in_array($file, $installedDirs, true) && is_file(XOOPS_ROOT_PATH . '/modules/' . $file . '/xoops_version.php')) {
+                $installableDirs[] = $file;
+            }
+        }
+        $installableModules = [];
+        if ('installlist' === $op) {
+            foreach ($installableDirs as $file) {
+                $module = $module_handler->create();
+                if ($module->loadInfo($file)) {
+                    $installableModules[] = $module;
+                }
+            }
+        }
+    }
+
+    if ($releaseRefreshRequested) {
+        if ($releaseTokenValid) {
+            unset($_SESSION['xoops_module_release_token_error'][$op]);
+            // Release requests can take time. Let the administrator's other tabs use the session.
+            session_write_close();
+            foreach ('list' === $op ? $installed_mods : $installableModules as $module) {
+                SystemModuleReleases::forModule($module, true);
+            }
+        } else {
+            $_SESSION['xoops_module_release_token_error'][$op] = true;
+        }
+        $listUrl = XOOPS_URL . '/modules/system/admin.php?fct=modulesadmin';
+        if ('installlist' === $op) {
+            $listUrl .= '&op=installlist';
+        }
+        header('Cache-Control: no-store');
+        header('Location: ' . $listUrl, true, 303);
+        exit;
+    }
+
+    $releaseTokenError = !empty($_SESSION['xoops_module_release_token_error'][$op]);
+    unset($_SESSION['xoops_module_release_token_error'][$op]);
+}
+
 // Define main template
 $GLOBALS['xoopsOption']['template_main'] = 'system_modules.tpl';
-// Call Header
 xoops_cp_header();
+if (isset($releaseTokenError)) {
+    $xoopsTpl->assign('module_release_token_error', $releaseTokenError);
+}
 
 // Define Breadcrumb and tips
 $xoBreadCrumb->addLink(_AM_SYSTEM_CONFIG, XOOPS_URL . '/modules/system/admin.php');
@@ -113,13 +173,6 @@ if ('list' === $op) {
 
 switch ($op) {
     case 'list':
-        require_once XOOPS_ROOT_PATH . '/modules/system/class/ModuleReleases.php';
-        xoops_loadLanguage('admin/modulereleases', 'system');
-        $releaseRefreshRequested = Request::hasVar('refresh_module_releases', 'POST');
-        $refreshReleases = $releaseRefreshRequested
-            && $GLOBALS['xoopsSecurity']->check(true, false, 'XOOPS_MODULE_RELEASES');
-        $xoopsTpl->assign('module_release_token_error', $releaseRefreshRequested && !$refreshReleases);
-
         // Define Stylesheet
         $xoTheme->addStylesheet(XOOPS_URL . '/modules/system/css/admin.css');
         $xoTheme->addStylesheet(XOOPS_URL . '/modules/system/css/ui/' . xoops_getModuleOption('jquery_theme', 'system') . '/ui.all.css');
@@ -132,19 +185,8 @@ switch ($op) {
         $xoBreadCrumb->addHelp(system_adminVersion('modulesadmin', 'help'));
         $xoBreadCrumb->addTips(_AM_SYSTEM_MODULES_TIPS);
         $xoBreadCrumb->render();
-        // Get Module Handler
-        /** @var XoopsModuleHandler $module_handler */
-        $module_handler = xoops_getHandler('module');
-        $criteria       = new CriteriaCompo();
-        $criteria->setSort('weight');
-        $criteria->setOrder('ASC');
-        // Get all installed modules
-        $installed_mods = $module_handler->getObjects($criteria);
-        $listed_mods    = [];
-        $i              = 0;
-        $install_mods   = [];
-        $module = Request::getArray('module', []);
-        foreach ($installed_mods as $module) {
+        $listed_mods = [];
+        foreach ($installed_mods as $i => $module) {
             /** @var XoopsModule $module */
             $listed_mods[$i]                  = $module->toArray();
             $listed_mods[$i]['name']          = htmlspecialchars((string) $module->getVar('name'), ENT_QUOTES | ENT_HTML5);
@@ -152,7 +194,7 @@ switch ($op) {
             $listed_mods[$i]['dirname']       = htmlspecialchars((string) $module->getVar('dirname'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $listed_mods[$i]['adminindex']    = htmlspecialchars((string) $module->getInfo('adminindex'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $listed_mods[$i]['version']       = $module->getVar('version');
-            $listed_mods[$i]['release']       = SystemModuleReleases::forModule($module, $refreshReleases);
+            $listed_mods[$i]['release']       = SystemModuleReleases::forModule($module);
             $listed_mods[$i]['last_update']   = formatTimestamp($module->getVar('last_update'), 'm');
             $listed_mods[$i]['author']        = htmlspecialchars((string) $module->getInfo('author'), ENT_QUOTES | ENT_HTML5);
             $listed_mods[$i]['credits']       = htmlspecialchars((string) $module->getInfo('credits'), ENT_QUOTES | ENT_HTML5);
@@ -168,25 +210,8 @@ switch ($op) {
             if (strpos($listed_mods[$i]['version'], '.') === false) {
                 $listed_mods[$i]['warning_update'] = true;
             }
-
-            $install_mods[] = $module->getInfo('dirname');
-            unset($module);
-            ++$i;
         }
-        // Get module to install
-        $dirlist        = XoopsLists::getModulesList();
-        $toinstall_mods = [];
-        $i              = 0;
-        foreach ($dirlist as $file) {
-            if (file_exists(XOOPS_ROOT_PATH . '/modules/' . $file . '/xoops_version.php')) {
-                clearstatcache();
-                $file = trim((string) $file);
-                if (!in_array($file, $install_mods)) {
-                    ++$i;
-                }
-            }
-        }
-        $xoopsTpl->assign('toinstall_nb', $i);
+        $xoopsTpl->assign('toinstall_nb', count($installableDirs));
 
         $xoopsTpl->assign('install_mods', $listed_mods);
         $xoopsTpl->assign('mods_popup', $listed_mods);
@@ -208,39 +233,18 @@ switch ($op) {
         $xoBreadCrumb->addHelp(system_adminVersion('modulesadmin', 'help') . '#install');
         $xoBreadCrumb->addTips(_AM_SYSTEM_MODULES_TIPS);
         $xoBreadCrumb->render();
-        // Get Module Handler
-        /** @var XoopsModuleHandler $module_handler */
-        $module_handler = xoops_getHandler('module');
-        // Get all installed modules
-        $installed_mods = $module_handler->getObjects();
-        foreach ($installed_mods as $module) {
-            /** @var XoopsModule $module */
-            $install_mods[] = $module->getInfo('dirname');
-        }
-        // Get module to install
-        $dirlist        = XoopsLists::getModulesList();
         $toinstall_mods = [];
-        $i              = 0;
-        foreach ($dirlist as $file) {
-            if (file_exists(XOOPS_ROOT_PATH . '/modules/' . $file . '/xoops_version.php')) {
-                clearstatcache();
-                $file = trim((string) $file);
-                if (!in_array($file, $install_mods)) {
-                    $module = $module_handler->create();
-                    $module->loadInfo($file);
-                    $toinstall_mods[$i]['name']          = htmlspecialchars($module->getInfo('name'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['dirname']       = htmlspecialchars((string) $module->getInfo('dirname'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-                    $toinstall_mods[$i]['image']         = htmlspecialchars((string) $module->getInfo('image'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['version']       = htmlspecialchars((string) $module->getInfo('version'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-                    $toinstall_mods[$i]['author']        = htmlspecialchars((string) $module->getInfo('author'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['credits']       = htmlspecialchars((string) $module->getInfo('credits'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['license']       = htmlspecialchars((string) $module->getInfo('license'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['description']   = htmlspecialchars((string) $module->getInfo('description'), ENT_QUOTES | ENT_HTML5);
-                    $toinstall_mods[$i]['mid']           = $i; // Use only for display popup
-                    unset($module);
-                    ++$i;
-                }
-            }
+        foreach ($installableModules as $i => $module) {
+            $toinstall_mods[$i]['name']          = htmlspecialchars($module->getInfo('name'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['dirname']       = htmlspecialchars((string) $module->getInfo('dirname'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $toinstall_mods[$i]['image']         = htmlspecialchars((string) $module->getInfo('image'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['version']       = htmlspecialchars((string) $module->getInfo('version'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $toinstall_mods[$i]['release']       = SystemModuleReleases::forModule($module);
+            $toinstall_mods[$i]['author']        = htmlspecialchars((string) $module->getInfo('author'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['credits']       = htmlspecialchars((string) $module->getInfo('credits'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['license']       = htmlspecialchars((string) $module->getInfo('license'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['description']   = htmlspecialchars((string) $module->getInfo('description'), ENT_QUOTES | ENT_HTML5);
+            $toinstall_mods[$i]['mid']           = $i; // Use only for display popup
         }
         $xoopsTpl->assign('toinstall_mods', $toinstall_mods);
         $xoopsTpl->assign('mods_popup', $toinstall_mods);

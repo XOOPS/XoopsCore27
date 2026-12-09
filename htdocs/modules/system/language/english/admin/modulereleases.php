@@ -28,3 +28,4 @@ define('_AM_SYSTEM_MODULES_RELEASE_PRERELEASE', 'Prerelease');
 define('_AM_SYSTEM_MODULES_RELEASE_NEWER', 'Update available');
 define('_AM_SYSTEM_MODULES_RELEASE_STALE', 'Refresh failed. Showing the last check.');
 define('_AM_SYSTEM_MODULES_RELEASE_INVALID_TOKEN', 'The request expired. Try checking GitHub releases again.');
+define('_AM_SYSTEM_MODULES_RELEASE_INCOMPLETE', 'The release check paused. Check GitHub releases again to continue.');

@@ -27,11 +27,59 @@ defined('XOOPS_ROOT_PATH') || exit('Restricted access');
 final class SystemModuleReleases
 {
     private const CACHE_TTL = 86400;
+    private const REFRESH_SECONDS = 12;
+    private const REFRESH_REQUEST_LIMIT = 20;
+    private const DEFERRED_REQUEST = 0;
     private const NO_PUBLISHED_RELEASES = ['latest' => '', 'stable' => '', 'empty' => true];
     private const LEGACY_RELEASE_VERSIONS = [
         // XOOPS Info used the decimal version 2.20 in the manifest at this tag.
         'xoopsmodules25x/xoopsinfo' => ['2.20_Alpha-1' => '2.2.0-alpha1'],
     ];
+
+    /**
+     * Refresh a module list within one request budget.
+     *
+     * @param array<int, XoopsModule> $modules
+     * @param int $offset Where to resume in the same module list.
+     * @param (callable(string, int): ?array)|null $request Optional transport taking its timeout in milliseconds.
+     * @param (callable(): float)|null $clock Optional monotonic clock in seconds.
+     * @return int|null Offset of the next module to check, or null when done.
+     */
+    public static function refreshModules(array $modules, int $offset = 0, ?callable $request = null, ?callable $clock = null): ?int
+    {
+        $modules = array_values($modules);
+        $offset = $offset >= 0 && $offset < count($modules) ? $offset : 0;
+        $clock ??= static fn (): float => hrtime(true) / 1_000_000_000;
+        $request ??= self::request(...);
+        $deadline = $clock() + self::REFRESH_SECONDS;
+        $remaining = self::REFRESH_REQUEST_LIMIT;
+        $paused = false;
+        $fetch = static function (string $url) use ($clock, $request, $deadline, &$remaining, &$paused): ?array {
+            $milliseconds = (int) (($deadline - $clock()) * 1000);
+            if ($paused || $remaining <= 0 || $milliseconds <= 0) {
+                $paused = true;
+
+                return ['status' => self::DEFERRED_REQUEST, 'body' => ''];
+            }
+            --$remaining;
+            $response = $request($url, min(4000, $milliseconds));
+            $paused = in_array($response['status'] ?? null, [403, 429], true);
+
+            return $response;
+        };
+
+        foreach (array_slice($modules, $offset, null, true) as $index => $module) {
+            if ($remaining <= 0 || $clock() >= $deadline) {
+                return $index;
+            }
+            self::forModule($module, true, $fetch);
+            if ($paused) {
+                return $index;
+            }
+        }
+
+        return null;
+    }
 
     /**
      * Get cached results or check the declared repository or XOOPS organizations.
@@ -45,16 +93,21 @@ final class SystemModuleReleases
     public static function forModule(XoopsModule $module, bool $refresh = false, ?callable $request = null): ?array
     {
         $isNew = $module->isNew();
-        $dirname = $isNew ? $module->getInfo('dirname') : $module->getVar('dirname', 'n');
-        $repositories = self::repositories($module, $dirname);
+        $info = $module->getInfo();
+        if (!is_array($info)) {
+            return null;
+        }
+        $dirname = $isNew ? ($info['dirname'] ?? null) : $module->getVar('dirname', 'n');
+        $declared = array_key_exists('module_github_repository', $info);
+        $repositories = self::repositories($info, $dirname);
         if ([] === $repositories) {
             return null;
         }
 
-        $manifestVersion = $module->getInfo('version');
+        $manifestVersion = $info['version'] ?? null;
         $local = is_scalar($manifestVersion) ? self::normalizeVersion((string) $manifestVersion) : null;
         $installed = $isNew ? $local : self::normalizeVersion((string) $module->getVar('version', 'n'));
-        $status = $module->getInfo('module_status');
+        $status = $info['module_status'] ?? null;
         if (is_string($status) && null !== $installed && $installed === $local && !str_contains($installed, '-')) {
             $installed = self::normalizeVersion($local . '-' . $status) ?? $installed;
         }
@@ -68,26 +121,36 @@ final class SystemModuleReleases
             if (null === $snapshot) {
                 return ['state' => 'unchecked'];
             }
-            if (!isset($snapshot['releases'])) {
+            $releases = $snapshot['releases'] ?? null;
+            if (!is_array($releases)) {
                 return ['state' => 'unavailable'];
             }
-            if (true !== ($snapshot['releases']['empty'] ?? false)) {
-                break;
+            $missing = true === ($releases['missing'] ?? false);
+            $empty = true === ($releases['empty'] ?? false)
+                || (!isset($releases['latest_version']) && '' === ($releases['latest'] ?? null) && '' === ($releases['stable'] ?? null));
+            $stale = true === ($snapshot['stale'] ?? false);
+            if (!$missing && !$empty) {
+                return self::releaseResult($repository, $releases, $installed, $stale);
             }
-            if (true === ($snapshot['stale'] ?? false)) {
+            if ($stale || ($missing && $declared)) {
                 return ['state' => 'unavailable'];
             }
         }
 
+        return ['state' => 'no_release', 'stale' => false];
+    }
+
+    /** @return array<string, bool|string> */
+    private static function releaseResult(string $repository, array $releases, ?string $installed, bool $stale): array
+    {
         $allowPrerelease = null !== $installed && str_contains($installed, '-');
         $channel = $allowPrerelease ? 'latest' : 'stable';
-        $tag = $snapshot['releases'][$channel] ?? '';
+        $tag = $releases[$channel] ?? '';
         $version = is_string($tag)
             ? (self::LEGACY_RELEASE_VERSIONS[strtolower($repository)][$tag]
-                ?? $snapshot['releases'][$channel . '_version']
+                ?? $releases[$channel . '_version']
                 ?? self::normalizeVersion($tag))
             : null;
-        $stale = true === ($snapshot['stale'] ?? false);
         if (!is_string($tag) || '' === $tag || !is_string($version) || '' === $version) {
             return ['state' => 'no_release', 'stale' => $stale];
         }
@@ -103,14 +166,14 @@ final class SystemModuleReleases
     }
 
     /** @return array<int, string> */
-    private static function repositories(XoopsModule $module, mixed $dirname): array
+    private static function repositories(array $info, mixed $dirname): array
     {
         if (in_array($dirname, ['system', 'pm', 'profile', 'protector'], true)) {
             return [];
         }
 
-        $declared = $module->getInfo('module_github_repository');
-        if (false !== $declared) {
+        if (array_key_exists('module_github_repository', $info)) {
+            $declared = $info['module_github_repository'];
             return is_string($declared) && self::isRepository($declared) ? [$declared] : [];
         }
         if (!is_string($dirname) || !self::isRepository('XoopsModules27x/' . $dirname)) {
@@ -175,6 +238,9 @@ final class SystemModuleReleases
                 $releases = self::fetchReleases($repository, $request);
             } catch (\Throwable $error) {
                 $releases = null;
+            }
+            if (true === ($releases['deferred'] ?? false)) {
+                return self::readSnapshot($path);
             }
             $snapshot = null === $releases
                 ? self::failedSnapshot($path)
@@ -265,8 +331,11 @@ final class SystemModuleReleases
     {
         $base = 'https://api.github.com/repos/' . $repository . '/releases';
         $response = $request($base . '?per_page=30');
+        if (self::DEFERRED_REQUEST === ($response['status'] ?? null)) {
+            return ['deferred' => true];
+        }
         if (404 === ($response['status'] ?? null)) {
-            return self::NO_PUBLISHED_RELEASES;
+            return ['missing' => true];
         }
         $entries = 200 === ($response['status'] ?? null) ? json_decode($response['body']) : null;
         if (!is_array($entries)) {
@@ -280,6 +349,9 @@ final class SystemModuleReleases
         if ('' === $releases['stable']) {
             // An active prerelease series can push the last stable release off page one.
             $response = $request($base . '/latest');
+            if (self::DEFERRED_REQUEST === ($response['status'] ?? null)) {
+                return ['deferred' => true];
+            }
             if (404 === ($response['status'] ?? null)) {
                 return $releases;
             }
@@ -337,7 +409,7 @@ final class SystemModuleReleases
     }
 
     /** @return array{status: int, body: string}|null */
-    private static function request(string $url): ?array
+    private static function request(string $url, int $milliseconds = 4000): ?array
     {
         if (!extension_loaded('curl')) {
             return null;
@@ -351,8 +423,8 @@ final class SystemModuleReleases
         if (!curl_setopt_array($request, [
             CURLOPT_USERAGENT => 'XOOPS-Module-Releases/1.0',
             CURLOPT_HTTPHEADER => ['Accept: application/vnd.github+json'],
-            CURLOPT_CONNECTTIMEOUT => 2,
-            CURLOPT_TIMEOUT => 4,
+            CURLOPT_CONNECTTIMEOUT_MS => min(2000, $milliseconds),
+            CURLOPT_TIMEOUT_MS => $milliseconds,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_WRITEFUNCTION => static function (\CurlHandle $handle, string $chunk) use (&$body): int {
                 if (strlen($body) + strlen($chunk) > 1048576) {

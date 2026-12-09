@@ -162,7 +162,9 @@ try {
     $installable->setInfo('dirname', 'moduleinstaller');
     $installable->setInfo('version', '1.7.0');
     $installable->setInfo('module_status', 'Alpha 1');
-    $installable->setInfo('module_github_repository', false);
+    $manifest = &$installable->getInfo();
+    unset($manifest['module_github_repository']);
+    unset($manifest);
     if ('unchecked' !== (SystemModuleReleases::forModule($installable)['state'] ?? null)) {
         throw new RuntimeException('A registered installable module should use its manifest before it has a database row.');
     }
@@ -228,7 +230,9 @@ try {
         throw new RuntimeException('An invalid manifest repository must not be queried or replaced by a guess.');
     }
 
-    $installable->setInfo('module_github_repository', false);
+    $manifest = &$installable->getInfo();
+    unset($manifest['module_github_repository']);
+    unset($manifest);
     $installable->setInfo('dirname', 'wgblocks');
     $installable->setInfo('version', '1.2.1');
     $installable->setInfo('module_status', 'Beta');
@@ -272,6 +276,19 @@ try {
     if ([$legacy27, $legacy25] !== $queries || '5.00_FINAL' !== ($result['tag'] ?? null)) {
         throw new RuntimeException('A missing 2.7.x repository should fall back to 2.5.x.');
     }
+    $oldCache = $fixture . '/caches/module_releases/' . hash('sha256', XOOPS_URL . '|XoopsModules27x/legacy-fixture') . '.json';
+    file_put_contents($oldCache, json_encode([
+        'expires' => time() + 60, 'releases' => ['latest' => '', 'stable' => ''],
+    ], JSON_THROW_ON_ERROR));
+    if ('5.00_FINAL' !== (SystemModuleReleases::forModule($installable)['tag'] ?? null)) {
+        throw new RuntimeException('A blank snapshot from before repository discovery must allow fallback.');
+    }
+
+    $installable->setInfo('module_github_repository', 'FixtureOwner/private-module');
+    $result = SystemModuleReleases::forModule($installable, true, static fn (): array => ['status' => 404, 'body' => '']);
+    if ('unavailable' !== ($result['state'] ?? null)) {
+        throw new RuntimeException('A missing manifest-declared repository must be reported as unavailable.');
+    }
 
     $installable->setInfo('dirname', 'xoopsinfo');
     $installable->setInfo('version', '2.2.0 Alpha2');
@@ -307,6 +324,56 @@ try {
     });
     if ('v2.2.0-alpha.10' !== ($result['tag'] ?? null) || true !== ($result['newer'] ?? null)) {
         throw new RuntimeException('A matching SemVer prerelease should still compare its numeric identifier and show an update.');
+    }
+
+    $batch = [];
+    for ($index = 0; $index < 21; ++$index) {
+        $candidate = clone $installable;
+        $candidate->setInfo('module_github_repository', 'FixtureOwner/batch-' . $index);
+        $batch[] = $candidate;
+    }
+    $queries = [];
+    $request = static function (string $url) use (&$queries, $response, $stable): array {
+        $queries[] = $url;
+
+        return $response([$stable]);
+    };
+    $clock = static fn (): float => 10.0;
+    $next = SystemModuleReleases::refreshModules($batch, 0, $request, $clock);
+    if (20 !== $next || 20 !== count($queries) || 'unchecked' !== SystemModuleReleases::forModule($batch[20])['state']) {
+        throw new RuntimeException('The request cap must leave the unattempted module unchecked.');
+    }
+    $queries = [];
+    if (null !== SystemModuleReleases::refreshModules($batch, $next, $request, $clock)
+        || ['https://api.github.com/repos/FixtureOwner/batch-20/releases?per_page=30'] !== $queries) {
+        throw new RuntimeException('The continuation must resume at the unfinished module.');
+    }
+    foreach ([403, 429] as $status) {
+        $calls = 0;
+        $next = SystemModuleReleases::refreshModules($batch, 0, static function () use (&$calls, $status): array {
+            ++$calls;
+
+            return ['status' => $status, 'body' => ''];
+        }, $clock);
+        if (0 !== $next || 1 !== $calls || !SystemModuleReleases::forModule($batch[0])['stale']) {
+            throw new RuntimeException('A rejected request must pause the batch and preserve the previous release.');
+        }
+    }
+    $slowModule = clone $installable;
+    $slowModule->setInfo('module_github_repository', 'FixtureOwner/slow');
+    $now = 10.0;
+    $timeouts = [];
+    $next = SystemModuleReleases::refreshModules([$slowModule, $batch[1]], 0,
+        static function (string $url, int $timeout) use (&$now, &$timeouts, $response, $beta): array {
+            $timeouts[] = $timeout;
+            $now = 22.0;
+
+            return $response([$beta]);
+        },
+        static function () use (&$now): float { return $now; },
+    );
+    if (0 !== $next || [4000] !== $timeouts || 'unchecked' !== SystemModuleReleases::forModule($slowModule)['state']) {
+        throw new RuntimeException('A deadline reached between GitHub calls must leave the unfinished result unchecked.');
     }
     echo "PASS: module release discovery, comparison and cache isolation\n";
 } finally {

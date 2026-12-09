@@ -281,11 +281,17 @@ try {
         siteCheck($page['status'] === 200 && str_contains($page['body'], 'Latest on GitHub'), 'The module list did not render after the redirect');
 
         $refused = $site->request($list, $cookies, ['refresh_module_releases' => '1']);
-        siteCheck($refused['status'] === 303 && $refused['location'] === $site->url . $list, 'The refused release check did not redirect back to its module list');
+        $noticePrefix = $site->url . $list . '&release_error=';
+        siteCheck($refused['status'] === 303 && str_starts_with($refused['location'], $noticePrefix), 'The refused release check did not redirect back to its module list');
         $page = $site->request($list, $cookies);
+        siteCheck(!str_contains($page['body'], 'Try checking GitHub releases again.'), 'An unrelated request displayed the token error');
+        $noticePath = substr($refused['location'], strlen($site->url));
+        $page = $site->request($noticePath, $cookies);
         siteCheck(str_contains($page['body'], 'Try checking GitHub releases again.'), 'The refused release check lost its error after the redirect');
-        $page = $site->request($list, $cookies);
+        $page = $site->request($noticePath, $cookies);
         siteCheck(!str_contains($page['body'], 'Try checking GitHub releases again.'), 'Reloading the list repeated the token error');
+        $page = $site->request($list . '&release_offset=7', $cookies);
+        siteCheck(str_contains($page['body'], 'name="module_release_offset" value="7"'), 'The rendered form lost the continuation offset');
     }
     echo "PASS: module release checks redirect to reloadable lists\n";
 

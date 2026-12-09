@@ -67,4 +67,25 @@ final class ModuleReleasesTest extends TestCase
             $select->invoke(null, [$stable, $draft, $beta, $maintenance]),
         );
     }
+
+    public function testRetainsDifferentResultsForMissingAndEmptyRepositories(): void
+    {
+        $fetch = new ReflectionMethod(SystemModuleReleases::class, 'fetchReleases');
+        $missing = $fetch->invoke(null, 'Example/module', static fn (): array => ['status' => 404, 'body' => '']);
+        $empty = $fetch->invoke(null, 'Example/module', static fn (): array => ['status' => 200, 'body' => '[]']);
+
+        $this->assertSame(['missing' => true], $missing);
+        $this->assertTrue($empty['empty']);
+        $this->assertNull($fetch->invoke(null, 'Example/module', static fn (): array => ['status' => 403, 'body' => '']));
+    }
+
+    public function testSelectsManifestRepositoryOrFallsBackToCanonicalOrganizations(): void
+    {
+        $repositories = new ReflectionMethod(SystemModuleReleases::class, 'repositories');
+
+        $this->assertSame(['Example/module'], $repositories->invoke(null, ['module_github_repository' => 'Example/module'], 'sample'));
+        $this->assertSame([], $repositories->invoke(null, ['module_github_repository' => 'Example/..'], 'sample'));
+        $this->assertSame([], $repositories->invoke(null, [], 'system'));
+        $this->assertSame(['XoopsModules27x/sample', 'XoopsModules25x/sample'], $repositories->invoke(null, [], 'sample'));
+    }
 }

@@ -133,27 +133,36 @@ if (in_array($op, ['list', 'installlist'], true)) {
     }
 
     if ($releaseRefreshRequested) {
-        if ($releaseTokenValid) {
-            unset($_SESSION['xoops_module_release_token_error'][$op]);
-            // Release requests can take time. Let the administrator's other tabs use the session.
-            session_write_close();
-            foreach ('list' === $op ? $installed_mods : $installableModules as $module) {
-                SystemModuleReleases::forModule($module, true);
-            }
-        } else {
-            $_SESSION['xoops_module_release_token_error'][$op] = true;
-        }
         $listUrl = XOOPS_URL . '/modules/system/admin.php?fct=modulesadmin';
         if ('installlist' === $op) {
             $listUrl .= '&op=installlist';
+        }
+        if ($releaseTokenValid) {
+            // Release requests can take time. Let the administrator's other tabs use the session.
+            session_write_close();
+            $nextOffset = SystemModuleReleases::refreshModules(
+                'list' === $op ? $installed_mods : $installableModules,
+                Request::getInt('module_release_offset', 0, 'POST'),
+            );
+            if (null !== $nextOffset) {
+                $listUrl .= '&release_offset=' . $nextOffset;
+            }
+        } else {
+            $noticeId = bin2hex(random_bytes(16));
+            $_SESSION['xoops_module_release_token_error'][$op] = $noticeId;
+            $listUrl .= '&release_error=' . $noticeId;
         }
         header('Cache-Control: no-store');
         header('Location: ' . $listUrl, true, 303);
         exit;
     }
 
-    $releaseTokenError = !empty($_SESSION['xoops_module_release_token_error'][$op]);
-    unset($_SESSION['xoops_module_release_token_error'][$op]);
+    $noticeId = $_SESSION['xoops_module_release_token_error'][$op] ?? null;
+    $releaseTokenError = is_string($noticeId) && hash_equals($noticeId, Request::getString('release_error', '', 'GET'));
+    if ($releaseTokenError) {
+        unset($_SESSION['xoops_module_release_token_error'][$op]);
+    }
+    $releaseResumeOffset = Request::getInt('release_offset', -1, 'GET');
 }
 
 // Define main template
@@ -161,6 +170,7 @@ $GLOBALS['xoopsOption']['template_main'] = 'system_modules.tpl';
 xoops_cp_header();
 if (isset($releaseTokenError)) {
     $xoopsTpl->assign('module_release_token_error', $releaseTokenError);
+    $xoopsTpl->assign('module_release_resume_offset', $releaseResumeOffset);
 }
 
 // Define Breadcrumb and tips

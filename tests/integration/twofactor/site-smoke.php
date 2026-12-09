@@ -261,6 +261,41 @@ try {
     siteCheck($savedValue === '12', 'System Preferences discarded a leading-zero change to a text value');
     echo "PASS: preferences save distinct text values\n";
 
+    $availableModule = $site->docroot . '/modules/releasefixture';
+    mkdir($availableModule);
+    file_put_contents($availableModule . '/xoops_version.php', "<?php\n" . '$modversion = ' . var_export([
+        'name' => 'Release fixture', 'dirname' => 'releasefixture', 'version' => '1.0.0',
+        'module_github_repository' => 'fixture/..',
+    ], true) . ';');
+    $modulesAdmin = '/modules/system/admin.php?fct=modulesadmin';
+    foreach ([$modulesAdmin, $modulesAdmin . '&op=installlist'] as $list) {
+        $page = $site->request($list, $cookies);
+        $token = (new DOMXPath(InstalledSite::parse($page['body'])))
+            ->query('//input[@name="XOOPS_MODULE_RELEASES_REQUEST"]')->item(0);
+        siteCheck($token instanceof DOMElement, 'The module list did not render a release check token');
+        $refresh = $site->request($list, $cookies, [
+            'refresh_module_releases' => '1', 'XOOPS_MODULE_RELEASES_REQUEST' => $token->getAttribute('value'),
+        ]);
+        siteCheck($refresh['status'] === 303 && $refresh['location'] === $site->url . $list, 'The release check did not redirect back to its module list with HTTP 303');
+        $page = $site->request($list, $cookies);
+        siteCheck($page['status'] === 200 && str_contains($page['body'], 'Latest on GitHub'), 'The module list did not render after the redirect');
+
+        $refused = $site->request($list, $cookies, ['refresh_module_releases' => '1']);
+        $noticePrefix = $site->url . $list . '&release_error=';
+        siteCheck($refused['status'] === 303 && str_starts_with($refused['location'], $noticePrefix), 'The refused release check did not redirect back to its module list');
+        $page = $site->request($list, $cookies);
+        siteCheck(!str_contains($page['body'], 'Try checking GitHub releases again.'), 'An unrelated request displayed the token error');
+        $noticePath = substr($refused['location'], strlen($site->url));
+        $page = $site->request($noticePath, $cookies);
+        siteCheck(str_contains($page['body'], 'Try checking GitHub releases again.'), 'The refused release check lost its error after the redirect');
+        $page = $site->request($noticePath, $cookies);
+        siteCheck(!str_contains($page['body'], 'Try checking GitHub releases again.'), 'Reloading the list repeated the token error');
+        $releaseCursor = '7-' . str_repeat('a', 64);
+        $page = $site->request($list . '&release_cursor=' . $releaseCursor, $cookies);
+        siteCheck(str_contains($page['body'], 'name="module_release_cursor" value="' . $releaseCursor . '"'), 'The rendered form lost the continuation cursor');
+    }
+    echo "PASS: module release checks redirect to reloadable lists\n";
+
     $realName = "O'Neil Smoke";
     $db->execute_query("UPDATE `{$prefix}_users` SET name=? WHERE uid=103", [$realName]);
     $results = $site->request($adminUsers . '&op=list&user_name_match=2&user_name=' . rawurlencode($realName), $cookies);

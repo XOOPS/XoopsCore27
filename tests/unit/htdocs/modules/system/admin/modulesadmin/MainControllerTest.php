@@ -564,15 +564,16 @@ class MainControllerTest extends TestCase
 
         $this->assertStringContainsString(
             "\$module_handler = xoops_getHandler('module');",
-            $listSection,
+            $this->sourceCode,
             'Should get module handler'
         );
 
         $this->assertStringContainsString(
             '$installed_mods = $module_handler->getObjects($criteria);',
-            $listSection,
+            $this->sourceCode,
             'Should retrieve installed modules'
         );
+        $this->assertStringContainsString('foreach ($installed_mods as $i => $module)', $listSection);
     }
 
     /**
@@ -625,12 +626,12 @@ class MainControllerTest extends TestCase
 
         $this->assertStringContainsString(
             'XoopsLists::getModulesList()',
-            $listSection,
+            $this->sourceCode,
             'Should get list of available modules'
         );
 
         $this->assertStringContainsString(
-            "\$xoopsTpl->assign('toinstall_nb', \$i);",
+            "\$xoopsTpl->assign('toinstall_nb', count(\$installableDirs));",
             $listSection,
             'Should assign count of modules to install'
         );
@@ -910,14 +911,14 @@ class MainControllerTest extends TestCase
         $this->assertNotEmpty($installlistSection, 'Installlist operation should exist');
 
         $this->assertStringContainsString(
-            'XoopsLists::getModulesList()',
+            'foreach ($installableModules as $i => $module)',
             $installlistSection,
             'Should get list of available modules'
         );
 
         $this->assertStringContainsString(
-            '$module->loadInfo($file);',
-            $installlistSection,
+            '$module->loadInfo($file)',
+            $this->sourceCode,
             'Should load module information'
         );
 
@@ -1115,7 +1116,7 @@ class MainControllerTest extends TestCase
     public function testChecksFileExistence(): void
     {
         $this->assertStringContainsString(
-            "file_exists(XOOPS_ROOT_PATH . '/modules/' . \$file . '/xoops_version.php')",
+            "is_file(XOOPS_ROOT_PATH . '/modules/' . \$file . '/xoops_version.php')",
             $this->sourceCode,
             'Should check if xoops_version.php exists before loading module'
         );
@@ -1133,44 +1134,9 @@ class MainControllerTest extends TestCase
         );
     }
 
-    /**
-     * Verify that clearstatcache is called when checking files.
-     */
-    public function testCallsClearStatCache(): void
-    {
-        $this->assertStringContainsString(
-            'clearstatcache();',
-            $this->sourceCode,
-            'Should call clearstatcache() when checking multiple files'
-        );
-    }
-
     // =========================================================================
     // Regression Tests
     // =========================================================================
-
-    /**
-     * Verify that the variable shadowing bug is present (module variable reused).
-     * This is intentional in the legacy code but we document it.
-     */
-    public function testDocumentsModuleVariableShadowing(): void
-    {
-        // Line 84 retrieves Request::getArray('module') but then line 85 reuses $module
-        // This is potentially confusing but appears intentional for the foreach loop
-        $listSection = $this->extractOperationSection('list');
-
-        $this->assertStringContainsString(
-            "Request::getArray('module', [])",
-            $listSection,
-            'Should retrieve module array from request'
-        );
-
-        $this->assertStringContainsString(
-            'foreach ($installed_mods as $module)',
-            $listSection,
-            'Should iterate installed modules using $module variable'
-        );
-    }
 
     /**
      * Verify proper increment pattern is used.

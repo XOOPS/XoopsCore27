@@ -47,6 +47,7 @@ try {
     $module->setVar('version', '5.1.0');
     $module->setInfo('version', '5.1.0');
     $module->setInfo('module_status', 'RC-1');
+    $module->setInfo('module_github_repository', 'XoopsModules25x/newbb');
     if ('unchecked' !== SystemModuleReleases::forModule($module)['state']) {
         throw new RuntimeException('An empty cache should show that the release has not been checked.');
     }
@@ -68,8 +69,11 @@ try {
             JSON_THROW_ON_ERROR,
         )];
     });
-    if (count($urls) !== 2 || !str_ends_with($urls[1], '/latest')) {
-        throw new RuntimeException('The stable release outside the first page was never requested.');
+    if ($urls !== [
+        'https://api.github.com/repos/XoopsModules25x/newbb/releases?per_page=30',
+        'https://api.github.com/repos/XoopsModules25x/newbb/releases/latest',
+    ]) {
+        throw new RuntimeException('NewBB should request its published releases from XoopsModules25x.');
     }
     if ('5.1.0-Beta.6' !== ($result['tag'] ?? null) || true === ($result['newer'] ?? null)) {
         throw new RuntimeException('A published beta should be shown behind the locally installed RC.');
@@ -150,7 +154,237 @@ try {
     if ('5.00_FINAL' !== ($result['tag'] ?? null) || true !== ($result['newer'] ?? null)) {
         throw new RuntimeException('A stable local version should get the newer stable release.');
     }
-    echo "PASS: module release comparison and cache isolation\n";
+
+    $installable = clone $module;
+    $installable->setNew();
+    $installable->assignVar('dirname', null);
+    $installable->assignVar('version', null);
+    $installable->setInfo('dirname', 'moduleinstaller');
+    $installable->setInfo('version', '1.7.0');
+    $installable->setInfo('module_status', 'Alpha 1');
+    $manifest = &$installable->getInfo();
+    unset($manifest['module_github_repository']);
+    unset($manifest);
+    if ('unchecked' !== (SystemModuleReleases::forModule($installable)['state'] ?? null)) {
+        throw new RuntimeException('A registered installable module should use its manifest before it has a database row.');
+    }
+
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url): array {
+        if ('https://api.github.com/repos/XoopsModules27x/moduleinstaller/releases/latest' === $url) {
+            return ['status' => 404, 'body' => ''];
+        }
+        if ('https://api.github.com/repos/XoopsModules27x/moduleinstaller/releases?per_page=30' !== $url) {
+            throw new RuntimeException('ModuleInstaller for XOOPS 2.7 should query its 27x repository.');
+        }
+
+        return ['status' => 200, 'body' => json_encode([
+            ['tag_name' => 'v1.7.0_Alpha2', 'prerelease' => true, 'draft' => false, 'published_at' => '2026-12-01T00:00:00Z'],
+        ], JSON_THROW_ON_ERROR)];
+    });
+    if ('v1.7.0_Alpha2' !== ($result['tag'] ?? null) || true !== ($result['newer'] ?? null)
+        || 'https://github.com/XoopsModules27x/moduleinstaller/releases/tag/v1.7.0_Alpha2' !== ($result['url'] ?? null)
+        || $result !== SystemModuleReleases::forModule($installable)) {
+        throw new RuntimeException('The release should be compared to the version and status of the files ready to install.');
+    }
+    $installable->setInfo('module_status', 'Final');
+    if ('no_release' !== (SystemModuleReleases::forModule($installable)['state'] ?? null)) {
+        throw new RuntimeException('An active 2.7.x prerelease channel must keep the repository selected for stable local modules.');
+    }
+
+    $installable->setInfo('dirname', 'wgsimpleacc');
+    $installable->setInfo('version', '1.3.4');
+    $installable->setInfo('module_status', 'Final');
+    $queries = [];
+    $response = static fn (array $releases): array => [
+        'status' => 200, 'body' => json_encode($releases, JSON_THROW_ON_ERROR),
+    ];
+    $account = [
+        'tag_name' => '1_3_4_final', 'prerelease' => false,
+        'draft' => false, 'published_at' => '2026-05-18T17:54:10Z',
+    ];
+    $lookup = static function (string $url) use (&$queries, $account, $response): array {
+        $queries[] = $url;
+
+        return $response([$account]);
+    };
+    if ('unchecked' !== (SystemModuleReleases::forModule($installable, false, $lookup)['state'] ?? null) || [] !== $queries) {
+        throw new RuntimeException('Viewing an unchecked module must not call GitHub.');
+    }
+    $result = SystemModuleReleases::forModule($installable, true, $lookup);
+    if (['https://api.github.com/repos/XoopsModules27x/wgsimpleacc/releases?per_page=30'] !== $queries
+        || 'https://github.com/XoopsModules27x/wgsimpleacc/releases/tag/1_3_4_final' !== ($result['url'] ?? null)
+        || false !== ($result['newer'] ?? null) || $result !== SystemModuleReleases::forModule($installable)) {
+        throw new RuntimeException('The published 2.7.x wgSimpleAcc release should match local version 1.3.4.');
+    }
+
+    $installable->setInfo('module_github_repository', 'DifferentOwner/account');
+    $queries = [];
+    $result = SystemModuleReleases::forModule($installable, true, $lookup);
+    if (['https://api.github.com/repos/DifferentOwner/account/releases?per_page=30'] !== $queries
+        || 'https://github.com/DifferentOwner/account/releases/tag/1_3_4_final' !== ($result['url'] ?? null)) {
+        throw new RuntimeException('The manifest should override repository discovery and its cached result.');
+    }
+    $installable->setInfo('module_github_repository', 'DifferentOwner/..');
+    $queries = [];
+    if (null !== SystemModuleReleases::forModule($installable, true, $lookup) || [] !== $queries) {
+        throw new RuntimeException('An invalid manifest repository must not be queried or replaced by a guess.');
+    }
+
+    $manifest = &$installable->getInfo();
+    unset($manifest['module_github_repository']);
+    unset($manifest);
+    $installable->setInfo('dirname', 'wgblocks');
+    $installable->setInfo('version', '1.2.1');
+    $installable->setInfo('module_status', 'Beta');
+    $queries = [];
+    $blocks27 = 'https://api.github.com/repos/XoopsModules27x/wgblocks/releases?per_page=30';
+    $blocks25 = 'https://api.github.com/repos/XoopsModules25x/wgblocks/releases?per_page=30';
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url) use (&$queries, $blocks27, $response): array {
+        $queries[] = $url;
+        if ($url === $blocks27) {
+            return $response([]);
+        }
+
+        return $response([[
+            'tag_name' => 'v110stable', 'name' => 'V1.1.0 Stable', 'prerelease' => false,
+            'draft' => false, 'published_at' => '2025-06-07T12:25:18Z',
+        ]]);
+    });
+    if ([$blocks27, $blocks25] !== $queries || 'https://github.com/XoopsModules25x/wgblocks/releases/tag/v110stable' !== ($result['url'] ?? null)
+        || false !== ($result['newer'] ?? null) || $result !== SystemModuleReleases::forModule($installable)) {
+        throw new RuntimeException('An empty 2.7.x repository should use the published 2.5.x release and compare its version correctly.');
+    }
+    $queries = [];
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url) use (&$queries): array {
+        $queries[] = $url;
+
+        return ['status' => 403, 'body' => ''];
+    });
+    if ([$blocks27] !== $queries || 'unavailable' !== ($result['state'] ?? null)) {
+        throw new RuntimeException('A failed 2.7.x request must not switch to 2.5.x.');
+    }
+
+    $installable->setInfo('dirname', 'legacy-fixture');
+    $queries = [];
+    $legacy27 = 'https://api.github.com/repos/XoopsModules27x/legacy-fixture/releases?per_page=30';
+    $legacy25 = 'https://api.github.com/repos/XoopsModules25x/legacy-fixture/releases?per_page=30';
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url) use (&$queries, $legacy27, $response, $stable): array {
+        $queries[] = $url;
+
+        return $url === $legacy27 ? ['status' => 404, 'body' => ''] : $response([$stable]);
+    });
+    if ([$legacy27, $legacy25] !== $queries || '5.00_FINAL' !== ($result['tag'] ?? null)) {
+        throw new RuntimeException('A missing 2.7.x repository should fall back to 2.5.x.');
+    }
+    $oldCache = $fixture . '/caches/module_releases/' . hash('sha256', XOOPS_URL . '|XoopsModules27x/legacy-fixture') . '.json';
+    file_put_contents($oldCache, json_encode([
+        'expires' => time() + 60, 'releases' => ['latest' => '', 'stable' => ''],
+    ], JSON_THROW_ON_ERROR));
+    if ('5.00_FINAL' !== (SystemModuleReleases::forModule($installable)['tag'] ?? null)) {
+        throw new RuntimeException('A blank snapshot from before repository discovery must allow fallback.');
+    }
+
+    $installable->setInfo('module_github_repository', 'FixtureOwner/private-module');
+    $result = SystemModuleReleases::forModule($installable, true, static fn (): array => ['status' => 404, 'body' => '']);
+    if ('unavailable' !== ($result['state'] ?? null)) {
+        throw new RuntimeException('A missing manifest-declared repository must be reported as unavailable.');
+    }
+
+    $installable->setInfo('dirname', 'xoopsinfo');
+    $installable->setInfo('version', '2.2.0 Alpha2');
+    $installable->setInfo('module_status', 'Alpha 2');
+    $infoRepository = 'XoopsModules25x/xoopsinfo';
+    $infoTag = '2.20_Alpha-1';
+    $infoCache = $fixture . '/caches/module_releases/' . hash('sha256', XOOPS_URL . '|' . $infoRepository) . '.json';
+    $installable->setInfo('module_github_repository', $infoRepository);
+    file_put_contents($infoCache, json_encode([
+        'expires' => time() + 3600,
+        'releases' => ['latest' => $infoTag, 'latest_version' => '2.20.0-alpha1', 'stable' => ''],
+    ], JSON_THROW_ON_ERROR));
+    $result = SystemModuleReleases::forModule($installable);
+    if ($infoTag !== ($result['tag'] ?? null) || false !== ($result['newer'] ?? null)) {
+        throw new RuntimeException('The cached XOOPS Info decimal tag represents 2.2.0 Alpha 1, older than local Alpha 2.');
+    }
+
+    $installable->setInfo('version', '2.2.0-alpha.2');
+    $installable->setInfo('module_status', false);
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url) use ($response, $infoTag): array {
+        return str_ends_with($url, '/latest') ? ['status' => 404, 'body' => ''] : $response([[
+            'tag_name' => $infoTag, 'prerelease' => true, 'draft' => false, 'published_at' => '2020-07-10T07:09:54Z',
+        ]]);
+    });
+    if ($infoTag !== ($result['tag'] ?? null) || false !== ($result['newer'] ?? null)) {
+        throw new RuntimeException('A fresh legacy release should be compared correctly with a SemVer manifest without module_status.');
+    }
+
+    $result = SystemModuleReleases::forModule($installable, true, static function (string $url) use ($response): array {
+        return str_ends_with($url, '/latest') ? ['status' => 404, 'body' => ''] : $response([[
+            'tag_name' => 'v2.2.0-alpha.10', 'prerelease' => true, 'draft' => false, 'published_at' => '2026-12-08T00:00:00Z',
+        ]]);
+    });
+    if ('v2.2.0-alpha.10' !== ($result['tag'] ?? null) || true !== ($result['newer'] ?? null)) {
+        throw new RuntimeException('A matching SemVer prerelease should still compare its numeric identifier and show an update.');
+    }
+
+    $batch = [];
+    for ($index = 0; $index < 21; ++$index) {
+        $candidate = clone $installable;
+        $candidate->setInfo('dirname', 'batch-' . $index);
+        $candidate->setInfo('module_github_repository', 'FixtureOwner/batch-' . $index);
+        $batch[] = $candidate;
+    }
+    $queries = [];
+    $request = static function (string $url) use (&$queries, $response, $stable): array {
+        $queries[] = $url;
+
+        return $response([$stable]);
+    };
+    $clock = static fn (): float => 10.0;
+    $next = SystemModuleReleases::refreshModules($batch, '', $request, $clock);
+    if (null === $next || !str_starts_with($next, '20-') || 20 !== count($queries)
+        || 'unchecked' !== SystemModuleReleases::forModule($batch[20])['state']) {
+        throw new RuntimeException('The request cap must leave the unattempted module unchecked.');
+    }
+    $queries = [];
+    if (null !== SystemModuleReleases::refreshModules($batch, $next, $request, $clock)
+        || ['https://api.github.com/repos/FixtureOwner/batch-20/releases?per_page=30'] !== $queries) {
+        throw new RuntimeException('The continuation must resume at the unfinished module.');
+    }
+    $queries = [];
+    $reordered = array_merge([$batch[20]], array_slice($batch, 0, 20));
+    SystemModuleReleases::refreshModules($reordered, $next, $request, $clock);
+    if ('https://api.github.com/repos/FixtureOwner/batch-20/releases?per_page=30' !== ($queries[0] ?? null)) {
+        throw new RuntimeException('A continuation must restart if the ordered module list changes.');
+    }
+    foreach ([403, 429] as $status) {
+        $calls = 0;
+        $next = SystemModuleReleases::refreshModules($batch, '', static function () use (&$calls, $status): array {
+            ++$calls;
+
+            return ['status' => $status, 'body' => ''];
+        }, $clock);
+        if (null === $next || !str_starts_with($next, '0-') || 1 !== $calls || !SystemModuleReleases::forModule($batch[0])['stale']) {
+            throw new RuntimeException('A rejected request must pause the batch and preserve the previous release.');
+        }
+    }
+    $slowModule = clone $installable;
+    $slowModule->setInfo('module_github_repository', 'FixtureOwner/slow');
+    $now = 10.0;
+    $timeouts = [];
+    $next = SystemModuleReleases::refreshModules([$slowModule, $batch[1]], '',
+        static function (string $url, int $timeout) use (&$now, &$timeouts, $response, $beta): array {
+            $timeouts[] = $timeout;
+            $now = 22.0;
+
+            return $response([$beta]);
+        },
+        static function () use (&$now): float { return $now; },
+    );
+    if (null === $next || !str_starts_with($next, '0-') || [4000] !== $timeouts
+        || 'unchecked' !== SystemModuleReleases::forModule($slowModule)['state']) {
+        throw new RuntimeException('A deadline reached between GitHub calls must leave the unfinished result unchecked.');
+    }
+    echo "PASS: module release discovery, comparison and cache isolation\n";
 } finally {
     foreach (['xoops_cache', 'module_releases'] as $name) {
         $path = $fixture . '/caches/' . $name;

@@ -38,8 +38,8 @@
 <{if !empty($install_mods) || !empty($toinstall_mods)}>
     <form action="admin.php?fct=modulesadmin<{if !empty($toinstall_mods)}>&amp;op=installlist<{/if}>" method="post">
         <{securityToken name='XOOPS_MODULE_RELEASES'}>
-        <{if $module_release_resume_offset >= 0}>
-            <input type="hidden" name="module_release_offset" value="<{$module_release_resume_offset}>">
+        <{if $module_release_resume_cursor != ''}>
+            <input type="hidden" name="module_release_cursor" value="<{$module_release_resume_cursor|escape:'html'}>">
             <p role="status"><{$smarty.const._AM_SYSTEM_MODULES_RELEASE_INCOMPLETE}></p>
         <{/if}>
         <button type="submit" class="xo-formbuttons" name="refresh_module_releases" value="1"><{$smarty.const._AM_SYSTEM_MODULES_CHECK_RELEASES}></button>

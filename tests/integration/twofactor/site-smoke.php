@@ -290,8 +290,9 @@ try {
         siteCheck(str_contains($page['body'], 'Try checking GitHub releases again.'), 'The refused release check lost its error after the redirect');
         $page = $site->request($noticePath, $cookies);
         siteCheck(!str_contains($page['body'], 'Try checking GitHub releases again.'), 'Reloading the list repeated the token error');
-        $page = $site->request($list . '&release_offset=7', $cookies);
-        siteCheck(str_contains($page['body'], 'name="module_release_offset" value="7"'), 'The rendered form lost the continuation offset');
+        $releaseCursor = '7-' . str_repeat('a', 64);
+        $page = $site->request($list . '&release_cursor=' . $releaseCursor, $cookies);
+        siteCheck(str_contains($page['body'], 'name="module_release_cursor" value="' . $releaseCursor . '"'), 'The rendered form lost the continuation cursor');
     }
     echo "PASS: module release checks redirect to reloadable lists\n";
 

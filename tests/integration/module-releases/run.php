@@ -329,6 +329,7 @@ try {
     $batch = [];
     for ($index = 0; $index < 21; ++$index) {
         $candidate = clone $installable;
+        $candidate->setInfo('dirname', 'batch-' . $index);
         $candidate->setInfo('module_github_repository', 'FixtureOwner/batch-' . $index);
         $batch[] = $candidate;
     }
@@ -339,8 +340,9 @@ try {
         return $response([$stable]);
     };
     $clock = static fn (): float => 10.0;
-    $next = SystemModuleReleases::refreshModules($batch, 0, $request, $clock);
-    if (20 !== $next || 20 !== count($queries) || 'unchecked' !== SystemModuleReleases::forModule($batch[20])['state']) {
+    $next = SystemModuleReleases::refreshModules($batch, '', $request, $clock);
+    if (null === $next || !str_starts_with($next, '20-') || 20 !== count($queries)
+        || 'unchecked' !== SystemModuleReleases::forModule($batch[20])['state']) {
         throw new RuntimeException('The request cap must leave the unattempted module unchecked.');
     }
     $queries = [];
@@ -348,14 +350,20 @@ try {
         || ['https://api.github.com/repos/FixtureOwner/batch-20/releases?per_page=30'] !== $queries) {
         throw new RuntimeException('The continuation must resume at the unfinished module.');
     }
+    $queries = [];
+    $reordered = array_merge([$batch[20]], array_slice($batch, 0, 20));
+    SystemModuleReleases::refreshModules($reordered, $next, $request, $clock);
+    if ('https://api.github.com/repos/FixtureOwner/batch-20/releases?per_page=30' !== ($queries[0] ?? null)) {
+        throw new RuntimeException('A continuation must restart if the ordered module list changes.');
+    }
     foreach ([403, 429] as $status) {
         $calls = 0;
-        $next = SystemModuleReleases::refreshModules($batch, 0, static function () use (&$calls, $status): array {
+        $next = SystemModuleReleases::refreshModules($batch, '', static function () use (&$calls, $status): array {
             ++$calls;
 
             return ['status' => $status, 'body' => ''];
         }, $clock);
-        if (0 !== $next || 1 !== $calls || !SystemModuleReleases::forModule($batch[0])['stale']) {
+        if (null === $next || !str_starts_with($next, '0-') || 1 !== $calls || !SystemModuleReleases::forModule($batch[0])['stale']) {
             throw new RuntimeException('A rejected request must pause the batch and preserve the previous release.');
         }
     }
@@ -363,7 +371,7 @@ try {
     $slowModule->setInfo('module_github_repository', 'FixtureOwner/slow');
     $now = 10.0;
     $timeouts = [];
-    $next = SystemModuleReleases::refreshModules([$slowModule, $batch[1]], 0,
+    $next = SystemModuleReleases::refreshModules([$slowModule, $batch[1]], '',
         static function (string $url, int $timeout) use (&$now, &$timeouts, $response, $beta): array {
             $timeouts[] = $timeout;
             $now = 22.0;
@@ -372,7 +380,8 @@ try {
         },
         static function () use (&$now): float { return $now; },
     );
-    if (0 !== $next || [4000] !== $timeouts || 'unchecked' !== SystemModuleReleases::forModule($slowModule)['state']) {
+    if (null === $next || !str_starts_with($next, '0-') || [4000] !== $timeouts
+        || 'unchecked' !== SystemModuleReleases::forModule($slowModule)['state']) {
         throw new RuntimeException('A deadline reached between GitHub calls must leave the unfinished result unchecked.');
     }
     echo "PASS: module release discovery, comparison and cache isolation\n";

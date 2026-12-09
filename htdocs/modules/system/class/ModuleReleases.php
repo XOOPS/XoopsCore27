@@ -40,17 +40,27 @@ final class SystemModuleReleases
      * Refresh a module list within one request budget.
      *
      * @param array<int, XoopsModule> $modules
-     * @param int $offset Where to resume in the same module list.
+     * @param string $cursor Resume position and fingerprint of the original module order.
      * @param (callable(string, int): ?array)|null $request Optional transport taking its timeout in milliseconds.
      * @param (callable(): float)|null $clock Optional monotonic clock in seconds.
-     * @return int|null Offset of the next module to check, or null when done.
+     * @return string|null Resume cursor, or null when done.
      */
-    public static function refreshModules(array $modules, int $offset = 0, ?callable $request = null, ?callable $clock = null): ?int
+    public static function refreshModules(array $modules, string $cursor = '', ?callable $request = null, ?callable $clock = null): ?string
     {
         $modules = array_values($modules);
-        $offset = $offset >= 0 && $offset < count($modules) ? $offset : 0;
-        $clock ??= static fn (): float => hrtime(true) / 1_000_000_000;
-        $request ??= self::request(...);
+        $directories = array_map(static function (XoopsModule $module): string {
+            $dirname = $module->isNew() ? $module->getInfo('dirname') : $module->getVar('dirname', 'n');
+
+            return is_string($dirname) ? $dirname : '';
+        }, $modules);
+        $fingerprint = hash('sha256', serialize($directories));
+        $offset = 0;
+        if (1 === preg_match('/\A([0-9]{1,9})-([0-9a-f]{64})\z/', $cursor, $parts)
+            && $parts[2] === $fingerprint && (int) $parts[1] < count($modules)) {
+            $offset = (int) $parts[1];
+        }
+        $clock ??= static fn (): float => hrtime(true) / 1e9;
+        $request ??= static fn (string $url, int $milliseconds): ?array => self::request($url, $milliseconds);
         $deadline = $clock() + self::REFRESH_SECONDS;
         $remaining = self::REFRESH_REQUEST_LIMIT;
         $paused = false;
@@ -70,11 +80,11 @@ final class SystemModuleReleases
 
         foreach (array_slice($modules, $offset, null, true) as $index => $module) {
             if ($remaining <= 0 || $clock() >= $deadline) {
-                return $index;
+                return $index . '-' . $fingerprint;
             }
             self::forModule($module, true, $fetch);
             if ($paused) {
-                return $index;
+                return $index . '-' . $fingerprint;
             }
         }
 

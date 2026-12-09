@@ -140,12 +140,12 @@ if (in_array($op, ['list', 'installlist'], true)) {
         if ($releaseTokenValid) {
             // Release requests can take time. Let the administrator's other tabs use the session.
             session_write_close();
-            $nextOffset = SystemModuleReleases::refreshModules(
+            $nextCursor = SystemModuleReleases::refreshModules(
                 'list' === $op ? $installed_mods : $installableModules,
-                Request::getInt('module_release_offset', 0, 'POST'),
+                Request::getString('module_release_cursor', '', 'POST'),
             );
-            if (null !== $nextOffset) {
-                $listUrl .= '&release_offset=' . $nextOffset;
+            if (null !== $nextCursor) {
+                $listUrl .= '&release_cursor=' . rawurlencode($nextCursor);
             }
         } else {
             $noticeId = bin2hex(random_bytes(16));
@@ -162,7 +162,7 @@ if (in_array($op, ['list', 'installlist'], true)) {
     if ($releaseTokenError) {
         unset($_SESSION['xoops_module_release_token_error'][$op]);
     }
-    $releaseResumeOffset = Request::getInt('release_offset', -1, 'GET');
+    $releaseResumeCursor = Request::getString('release_cursor', '', 'GET');
 }
 
 // Define main template
@@ -170,7 +170,7 @@ $GLOBALS['xoopsOption']['template_main'] = 'system_modules.tpl';
 xoops_cp_header();
 if (isset($releaseTokenError)) {
     $xoopsTpl->assign('module_release_token_error', $releaseTokenError);
-    $xoopsTpl->assign('module_release_resume_offset', $releaseResumeOffset);
+    $xoopsTpl->assign('module_release_resume_cursor', $releaseResumeCursor);
 }
 
 // Define Breadcrumb and tips

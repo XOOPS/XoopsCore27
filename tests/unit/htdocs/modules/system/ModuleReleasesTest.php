@@ -53,12 +53,17 @@ final class ModuleReleasesTest extends TestCase
     {
         $stable = (object) ['tag_name' => '3.0.0', 'draft' => false, 'prerelease' => false, 'published_at' => '2026-01-03T00:00:00Z'];
         $maintenance = (object) ['tag_name' => '2.9.5', 'draft' => false, 'prerelease' => false, 'published_at' => '2026-01-05T00:00:00Z'];
-        $beta = (object) ['tag_name' => '4.0.0-beta1', 'draft' => false, 'prerelease' => true, 'published_at' => '2026-01-07T00:00:00Z'];
+        $beta = (object) ['tag_name' => '4.0.0-beta.1', 'draft' => false, 'prerelease' => true, 'published_at' => '2026-01-07T00:00:00Z'];
         $draft = (object) ['tag_name' => '4.0.0', 'draft' => true, 'prerelease' => false, 'published_at' => '2026-01-08T00:00:00Z'];
 
         $select = new ReflectionMethod(SystemModuleReleases::class, 'selectReleases');
         $this->assertSame(
-            ['latest' => '4.0.0-beta1', 'stable' => '2.9.5'],
+            [
+                'latest' => '4.0.0-beta.1',
+                'stable' => '2.9.5',
+                'latest_version' => '4.0.0-beta1',
+                'stable_version' => '2.9.5',
+            ],
             $select->invoke(null, [$stable, $draft, $beta, $maintenance]),
         );
     }

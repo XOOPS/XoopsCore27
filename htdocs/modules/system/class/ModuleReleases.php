@@ -41,8 +41,8 @@ final class SystemModuleReleases
      *
      * @param array<int, XoopsModule> $modules
      * @param string $cursor Resume position and fingerprint of the original module order.
-     * @param (callable(string, int): ?array)|null $request Optional transport taking its timeout in milliseconds.
-     * @param (callable(): float)|null $clock Optional monotonic clock in seconds.
+     * @param callable|null $request Optional transport receiving the URL and timeout in milliseconds.
+     * @param callable|null $clock Optional monotonic clock returning seconds.
      * @return string|null Resume cursor, or null when done.
      */
     public static function refreshModules(array $modules, string $cursor = '', ?callable $request = null, ?callable $clock = null): ?string

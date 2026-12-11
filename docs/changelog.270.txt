@@ -1,7 +1,7 @@
 XOOPS 2.7.x Changelog (Language changes: see: /docs/lang_diff.txt)
 
 ===================================
-2.7.4.2 NOT RELEASED
+2.7.4.2                   2026-12
 ===================================
 Bug fixes:
 - tighten the page that shows a private message: it is never page-cached. The page cache is shared by all members of the same groups, so with a cache time set for the Private Messaging module, a member opening readpmsg.php?start=N could be shown the message another member of the same groups had opened at that address. The message list (viewpmsg.php) was already excluded; the same change is in XOOPS 2.7.5 (modules/pm/readpmsg.php)

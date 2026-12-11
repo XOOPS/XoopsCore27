@@ -8,6 +8,35 @@ release notes see [`docs/changelog.270.txt`](docs/changelog.270.txt) and
 ## [Unreleased]
 
 ### Bug Fixes
+- **system**: Validate module release continuation order
+- **system**: Bound GitHub module release refreshes
+- **system**: Retain release results after failed refreshes
+- **system**: Validate module release metadata types
+- **system**: Keep module release checks consistent
+- **system**: Clarify Composer release result types
+- **system**: Preserve partial Composer release checks
+- **core**: Restore Profile choices and repair the admin smoke test
+- **core**: Preserve text values in forms and database operations
+- **preload**: Handle sent headers and skip directory indexes
+- **preload**: Preserve filename casing on case-sensitive filesystems
+- **preload**: Contain module paths and stop on failed discovery
+- **preload**: Run module preloads when the active-module cache entry is missing
+- **criteria**: Preserve digit strings in scalar comparisons
+- **auth**: Show why a change of level was refused
+- **auth**: Save a single account's change of level only while its stored level holds
+- **upgrade**: Keep failed schema reads distinct from a missing tokens index
+- **auth**: Leave a refused activation inactive on the account object
+- **auth**: Refuse an activation whose remembered devices cannot be forgotten
+- **auth**: Retire the presented remember-me cookie on every sign-in
+- **auth**: Let a pending two-step sign-in be abandoned on a closed site
+- **auth**: Keep the sign-in target PHP reads within max_input_vars
+- **auth**: Read the sign-in op only within max_input_vars, as PHP does
+- **auth**: Read a wrapped sign-in target as PHP reads its query
+- **auth**: Stop the sign-in form from nesting its own address
+- **auth**: Confirm account logout on both routes
+- **auth**: Keep the remember-me cookie when the account cannot be read
+- **auth**: Repair a damaged remember-me key through XMF replaceIfDamaged()
+- **auth**: Tighten remember-me restore
 - **mail**: Keep English text for keys a site translation lacks
 - **image**: Keep refused and no-cache image responses private
 - **banners**: Add banner client logout and confirm the statistics mail
@@ -36,8 +65,17 @@ release notes see [`docs/changelog.270.txt`](docs/changelog.270.txt) and
 - **browse**: Refuse .phtml and serve HTML and XML sandboxed
 
 ### Documentation
+- Report vulnerabilities through GitHub security advisories and list supported versions
+- **system**: Simplify release refresh callable annotations
+- **phpdoc**: Use plain array types where Scrutinizer does not read list<>
 - Give the PHP range as 8.2 through 8.6 in the remaining places
 - XOOPS 2.7.5 supports PHP 8.2 through 8.6
+
+### Features
+- **system**: Extend GitHub checks to installable modules
+- **system**: Show published GitHub module releases
+- **system**: Show Composer updates and refresh bundled packages
+- **auth**: Forget remembered devices
 
 ### Miscellaneous
 - **xoops_lib**: Update XMF to 1.3.4 RC6
@@ -47,7 +85,12 @@ release notes see [`docs/changelog.270.txt`](docs/changelog.270.txt) and
 ### Other
 - Bootstrap 5.3.9
 
+### Performance
+- **auth**: Index the remember-me cleanup and batch bulk device forgetting
+
 ### Refactor
+- **auth**: Read the sign-in query into a map instead of match side effects
+- **auth**: Make remember-me key and account reads clear to static analysis
 - **user**: Read the new password constants through the usual guard
 
 ### Security
@@ -55,6 +98,9 @@ release notes see [`docs/changelog.270.txt`](docs/changelog.270.txt) and
 - **image**: Serve image.php?id= by the category's read right
 
 ### Testing
+- **system**: Cover normalized release versions
+- **auth**: Require a POST confirmation form and a redirect home after a closed-site sign-out
+- **auth**: Move header tags into the file header of LogoutConfirmationTest
 - **integration**: Tighten site fixture cleanup and cookie checks
 - **integration**: Sign-in, remember-me restore and sign-out over HTTP
 - **upgrade**: Mark and document the menu button test

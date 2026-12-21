@@ -52,5 +52,6 @@ renovate.json export-ignore
 sonar-project.properties export-ignore
 phpinsights.txt export-ignore
 CLAUDE.md export-ignore
+AGENTS.md export-ignore
 CONTRIBUTING.md export-ignore
 SECURITY.md export-ignore

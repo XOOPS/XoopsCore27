@@ -41,6 +41,7 @@ patches.lock.json
 
 # Claude local files
 CLAUDE.md
+AGENTS.md
 .claude/
 docs/tasks.md
 # private planning scratch, never committed

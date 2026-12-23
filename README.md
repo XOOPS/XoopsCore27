@@ -15,7 +15,7 @@
 [![Software License](https://img.shields.io/badge/license-GPL-brightgreen.svg?style=flat)](docs/license.txt)
 [![Coverage Status](https://img.shields.io/scrutinizer/coverage/g/XOOPS/XoopsCore27.svg?style=flat)](https://scrutinizer-ci.com/g/XOOPS/XoopsCore27/code-structure)
 [![Quality Score](https://img.shields.io/scrutinizer/g/XOOPS/XoopsCore27.svg?style=flat)](https://scrutinizer-ci.com/g/XOOPS/XoopsCore27)
-[![Latest Version](https://img.shields.io/github/release/XOOPS/XoopsCore27.svg?style=flat)](https://github.com/XOOPS/XoopsCore27/releases)
+[![Latest Version](https://img.shields.io/github/release/XOOPS/xoops.svg?style=flat)](https://github.com/XOOPS/xoops/releases)
 
 To install this version of XOOPS 2.7.x follow the instructions in [The XOOPS Install & Upgrade Guide](https://xoops.gitbook.io/xoops-install-upgrade/)
 
@@ -27,7 +27,7 @@ For more information on building a web site using XOOPS, visit the main [XOOPS W
 
 ## Contributing
 
-Thank you for considering contributing to the XOOPS Project. See [CONTRIBUTING](CONTRIBUTING.md) file.
+Thank you for considering contributing to the XOOPS Project. See [CONTRIBUTING](https://github.com/XOOPS/xoops/blob/2.7.x/CONTRIBUTING.md) file.
 
 When your changes are complete and tested, send us a pull request in [XOOPS/xoops](https://github.com/XOOPS/xoops) and we will take a look.
 

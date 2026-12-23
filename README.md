@@ -1,13 +1,21 @@
 ![alt XOOPS CMS](https://xoops.org/images/logoXoops4GithubRepository.png)
 # XOOPS Core 2.7.x
 
+> **This repository has moved to [XOOPS/xoops](https://github.com/XOOPS/xoops).**
+>
+> All supported XOOPS versions now live there, each in its own branch. XOOPS 2.7.x continues in the branch [2.7.x](https://github.com/XOOPS/xoops/tree/2.7.x).
+>
+> - Download: [releases](https://github.com/XOOPS/xoops/releases)
+> - Report a problem: [issues](https://github.com/XOOPS/xoops/issues)
+> - Report a security problem: [security policy](https://github.com/XOOPS/xoops/blob/2.7.x/SECURITY.md)
+>
+> This repository is read-only and stays online for its history.
+
 [![CI](https://github.com/XOOPS/XoopsCore27/actions/workflows/ci.yml/badge.svg)](https://github.com/XOOPS/XoopsCore27/actions/workflows/ci.yml)
 [![Software License](https://img.shields.io/badge/license-GPL-brightgreen.svg?style=flat)](docs/license.txt)
 [![Coverage Status](https://img.shields.io/scrutinizer/coverage/g/XOOPS/XoopsCore27.svg?style=flat)](https://scrutinizer-ci.com/g/XOOPS/XoopsCore27/code-structure)
 [![Quality Score](https://img.shields.io/scrutinizer/g/XOOPS/XoopsCore27.svg?style=flat)](https://scrutinizer-ci.com/g/XOOPS/XoopsCore27)
-[![Latest Version](https://img.shields.io/github/release/XOOPS/XoopsCore27.svg?style=flat)](https://github.com/XOOPS/XoopsCore27/releases)
-
-> **Note:** This repository contains the core code of the XOOPS Core 2.7.x. Our next generation is currently under development [See more info here](https://xoops.org/modules/publisher/item.php?itemid=6108).
+[![Latest Version](https://img.shields.io/github/release/XOOPS/xoops.svg?style=flat)](https://github.com/XOOPS/xoops/releases)
 
 To install this version of XOOPS 2.7.x follow the instructions in [The XOOPS Install & Upgrade Guide](https://xoops.gitbook.io/xoops-install-upgrade/)
 
@@ -19,9 +27,9 @@ For more information on building a web site using XOOPS, visit the main [XOOPS W
 
 ## Contributing
 
-Thank you for considering contributing to the XOOPS Project. See [CONTRIBUTING](CONTRIBUTING.md) file.
+Thank you for considering contributing to the XOOPS Project. See [CONTRIBUTING](https://github.com/XOOPS/xoops/blob/2.7.x/CONTRIBUTING.md) file.
 
-When your changes are complete and tested, send us a Pull Request on GitHub and we will take a look.
+When your changes are complete and tested, send us a pull request in [XOOPS/xoops](https://github.com/XOOPS/xoops) and we will take a look.
 
 
 ## Backers

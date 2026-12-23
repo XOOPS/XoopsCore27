@@ -3,7 +3,7 @@
 
 > **This repository has moved to [XOOPS/xoops](https://github.com/XOOPS/xoops).**
 >
-> All XOOPS versions now live there, each in its own branch. XOOPS 2.7.x continues in the branch [2.7.x](https://github.com/XOOPS/xoops/tree/2.7.x).
+> All supported XOOPS versions now live there, each in its own branch. XOOPS 2.7.x continues in the branch [2.7.x](https://github.com/XOOPS/xoops/tree/2.7.x).
 >
 > - Download: [releases](https://github.com/XOOPS/xoops/releases)
 > - Report a problem: [issues](https://github.com/XOOPS/xoops/issues)
